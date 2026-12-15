@@ -1,0 +1,117 @@
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #111; color: #fff;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; user-select: none; -webkit-user-select: none; touch-action: none; }
+#game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; image-rendering: pixelated; image-rendering: crisp-edges; }
+#hud { position: fixed; inset: 0; pointer-events: none; text-shadow: 0 2px 0 #000, 0 0 4px #000; font-weight: 700; }
+#hud[hidden], #touch[hidden], [hidden] { display: none !important; }
+#tl { position: absolute; left: max(12px, env(safe-area-inset-left)); top: max(10px, env(safe-area-inset-top)); width: 150px; }
+#hpbar { height: 14px; border: 2px solid #000; background: #400; }
+#hp { height: 100%; width: 100%; background: #3ddc5b; }
+#weapon { margin-top: 6px; font-size: 14px; }
+#carhp { margin-top: 4px; font-size: 13px; color: #ffd76a; }
+#tc { position: absolute; left: 50%; top: max(8px, env(safe-area-inset-top)); transform: translateX(-50%); text-align: center; }
+#stars { font-size: 22px; letter-spacing: 3px; color: #ffcf33; min-height: 26px; }
+#stars .off { color: rgba(255,255,255,.28); }
+#chaos { font-size: 14px; }
+#tr { position: absolute; right: max(12px, env(safe-area-inset-right)); top: max(10px, env(safe-area-inset-top)); text-align: right; }
+#minimap { width: 120px; height: 120px; border: 2px solid #000; border-radius: 50%; background: rgba(20,24,30,.75); }
+#money { font-size: 15px; color: #8dff9a; }
+#street { position: absolute; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); transform: translateX(-50%); font-size: 15px; white-space: nowrap; }
+#credit { position: absolute; right: 6px; bottom: 2px; font-size: 9px; font-weight: 400; opacity: .7; }
+#hint { position: absolute; left: 50%; bottom: 22%; transform: translateX(-50%); font-size: 15px; color: #ffe27a; white-space: nowrap; }
+#toast { position: absolute; left: 50%; top: 24%; transform: translateX(-50%); font-size: 16px; color: #9fe8ff; white-space: nowrap; transition: opacity .3s; }
+#banner { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column;
+  font-size: min(13vw, 76px); letter-spacing: 4px; background: rgba(0,0,0,.45); color: #ff5a4d; }
+#banner small { font-size: 16px; letter-spacing: 1px; color: #fff; margin-top: 10px; }
+
+#touch { position: fixed; inset: 0; pointer-events: none; }
+#stick { position: absolute; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%; border: 3px solid rgba(255,255,255,.35);
+  background: rgba(0,0,0,.18); left: 90px; bottom: 30px; top: auto; }
+#knob { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px 0 0 -26px; border-radius: 50%; background: rgba(255,255,255,.5); }
+.tb { position: absolute; pointer-events: auto; border-radius: 50%; border: 3px solid rgba(255,255,255,.55); background: rgba(0,0,0,.32); color: #fff;
+  font: 700 13px ui-monospace, Menlo, monospace; touch-action: none; }
+.tb.down { background: rgba(255,255,255,.45); }
+#b-attack { width: 86px; height: 86px; right: max(18px, env(safe-area-inset-right)); bottom: 34px; background: rgba(200,40,30,.45); }
+#b-use { width: 64px; height: 64px; right: calc(max(18px, env(safe-area-inset-right)) + 98px); bottom: 26px; }
+#b-grenade { width: 64px; height: 64px; right: calc(max(18px, env(safe-area-inset-right)) + 76px); bottom: 104px; }
+#b-weapon { width: 56px; height: 56px; right: max(18px, env(safe-area-inset-right)); bottom: 134px; }
+
+#start { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: linear-gradient(#1b2a3a, #0c0f14); overflow: auto; touch-action: auto; }
+.card { max-width: 560px; width: 92%; text-align: center; padding: 16px; }
+h1 { font-size: min(13vw, 64px); margin: 0; letter-spacing: 3px; color: #ffcf33; text-shadow: 4px 4px 0 #c0392b; }
+.sub { opacity: .85; margin: 8px 0 18px; }
+.controls { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; text-align: left; font-size: 13px; margin-bottom: 20px; }
+.controls b { color: #9fe8ff; }
+#play { font: 700 22px ui-monospace, Menlo, monospace; padding: 14px 44px; border: 0; border-radius: 6px; background: #ffcf33; color: #111; cursor: pointer; }
+#play:disabled { background: #555; color: #bbb; }
+#err { color: #ff8a80; min-height: 1.2em; }
+@media (max-height: 420px) { .sub { margin: 4px 0 8px; } .controls { margin-bottom: 10px; font-size: 12px; } h1 { font-size: 40px; } }
+
+/* phone held upright: the top row does not fit side by side, so stack it */
+@media (max-width: 560px) {
+  #tc { left: max(12px, env(safe-area-inset-left)); top: calc(max(10px, env(safe-area-inset-top)) + 66px); transform: none; text-align: left; }
+  #stars { font-size: 18px; }
+  #street { bottom: auto; top: calc(max(10px, env(safe-area-inset-top)) + 170px); max-width: 94vw; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+  #hint { bottom: 34%; }
+  .controls { grid-template-columns: 1fr; }
+}
+
+#b-jump { width: 60px; height: 60px; right: calc(max(18px, env(safe-area-inset-right)) + 160px); bottom: 70px; }
+#b-boost { width: 56px; height: 56px; right: calc(max(18px, env(safe-area-inset-right)) + 70px); bottom: 180px; background: rgba(40,120,220,.45); }
+#cross { position: fixed; left: 50%; top: 42%; width: 14px; height: 14px; margin: -7px 0 0 -7px; pointer-events: none; display: none;
+  border: 2px solid rgba(255,255,255,.85); border-radius: 50%; box-shadow: 0 0 2px #000; }
+#cross.on { display: block; }
+button.small { display: block; margin: 10px auto 0; padding: 6px 14px; font: 600 13px ui-monospace, Menlo, monospace; background: #26384a; color: #dfe7ee; border: 1px solid #5a7184; border-radius: 6px; }
+#game.sharp { image-rendering: auto; }
+
+#mission { margin-top: 6px; padding: 4px 10px; background: rgba(0,0,0,.45); border-left: 4px solid #ffcc33; font-size: 15px; color: #fff; display: inline-block; }
+#mission .bar { height: 4px; background: #ffcc33; margin-top: 3px; transition: width .2s linear; }
+#mission.hurry { border-left-color: #ff4a3a; }
+
+/* hit marker and kill flash (fights) */
+#hitmark { position: fixed; left: 50%; top: 42%; width: 26px; height: 26px; margin: -13px 0 0 -13px; pointer-events: none; opacity: 0; transform: scale(.6) rotate(45deg); transition: opacity .08s, transform .08s; }
+#hitmark::before, #hitmark::after { content: ''; position: absolute; left: 50%; top: 0; width: 4px; height: 100%; margin-left: -2px; background: linear-gradient(#ff3b30 0 35%, transparent 35% 65%, #ff3b30 65%); filter: drop-shadow(0 0 2px #000); }
+#hitmark::after { transform: rotate(90deg); }
+#hitmark.on { opacity: 1; transform: scale(1) rotate(45deg); }
+#hitmark.kill.on { transform: scale(1.35) rotate(45deg); }
+#cross.hit { border-color: #ff3b30; box-shadow: 0 0 6px #ff3b30; }
+#killflash { position: fixed; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, rgba(255,60,40,0) 40%, rgba(255,40,30,.38)); opacity: 0; transition: opacity .18s; }
+#killflash.on { opacity: 1; transition: none; }
+
+/* the Israeli extras: the E prompt, its touch button, the beach start button */
+#iprompt { position: absolute; left: 50%; bottom: calc(22% + 26px); transform: translateX(-50%); font-size: 15px; color: #fff; white-space: nowrap; display: none;
+  background: rgba(20,60,120,.7); padding: 4px 12px; border-radius: 14px; border: 2px solid #5ec8f2; }
+#b-interact { width: 70px; height: 70px; right: calc(max(18px, env(safe-area-inset-right)) + 150px); bottom: 150px; background: rgba(40,160,220,.55); font-size: 14px; }
+button.beachbtn { background: #1e88e5; border-color: #8fd0ff; color: #fff; font-size: 15px; padding: 8px 18px; }
+@media (max-width: 560px) { #iprompt { bottom: calc(34% + 26px); font-size: 13px; } }
+
+/* driving: the dashboard dial, the car buttons (only in a vehicle), the map button */
+#dash { position: absolute; left: max(12px, env(safe-area-inset-left)); top: calc(max(10px, env(safe-area-inset-top)) + 70px); width: 112px; height: 112px; display: none; }
+body.driving #dash { display: block; }
+.tb.drv { display: none; width: 46px; height: 46px; font-size: 10px; border-radius: 12px; top: calc(max(10px, env(safe-area-inset-top)) + 188px); bottom: auto; }
+body.driving .tb.drv { display: block; }
+#b-horn { left: max(12px, env(safe-area-inset-left)); width: 54px; background: rgba(240,180,40,.4); }
+#b-radio { left: calc(max(12px, env(safe-area-inset-left)) + 60px); }
+#b-cam { left: calc(max(12px, env(safe-area-inset-left)) + 112px); }
+#b-map { width: 46px; height: 32px; border-radius: 10px; font-size: 10px; right: max(12px, env(safe-area-inset-right)); top: calc(max(10px, env(safe-area-inset-top)) + 156px); }
+#minimap { pointer-events: auto; cursor: pointer; }
+@media (max-width: 560px) {
+  #dash { top: calc(max(10px, env(safe-area-inset-top)) + 200px); width: 100px; height: 100px; }
+  .tb.drv { top: calc(max(10px, env(safe-area-inset-top)) + 306px); }
+}
+/* the big city map */
+#citymap { position: fixed; inset: 0; z-index: 20; background: #16202a; touch-action: none; }
+#citymap canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+#citymap .x { position: absolute; right: max(12px, env(safe-area-inset-right)); top: max(10px, env(safe-area-inset-top)); width: 48px; height: 48px; border-radius: 50%; border: 3px solid rgba(255,255,255,.7);
+  background: rgba(0,0,0,.5); color: #fff; font: 700 22px ui-monospace, Menlo, monospace; }
+#citymap .help { position: absolute; left: 50%; bottom: max(10px, env(safe-area-inset-bottom)); transform: translateX(-50%); font: 600 13px ui-monospace, Menlo, monospace; color: #dfe7ee;
+  background: rgba(0,0,0,.55); padding: 5px 10px; border-radius: 6px; white-space: nowrap; pointer-events: none; }
+.card[dir="rtl"] .controls { text-align: right; }
+
+/* the time of day (tap it to skip ahead) */
+#clock { font-size: 14px; color: #ffe9a8; margin-top: 2px; pointer-events: auto; cursor: pointer; }
+
+/* nitro: blue rushing edges */
+#hud::before { content: ''; position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity .25s;
+  background: radial-gradient(ellipse at center, rgba(60,170,255,0) 55%, rgba(60,170,255,.32) 100%); }
+body.boost #hud::before { opacity: 1; }

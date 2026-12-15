@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<title>TLV Mayhem</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="ui.css">
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="hud" hidden>
+  <div id="tl">
+    <div id="hpbar"><div id="hp"></div></div>
+    <div id="weapon"></div>
+    <div id="carhp" hidden></div>
+  </div>
+  <div id="tc">
+    <div id="stars"></div>
+    <div id="chaos"></div>
+    <div id="mission" hidden></div>
+  </div>
+  <div id="tr">
+    <canvas id="minimap" width="120" height="120"></canvas>
+    <div id="money"></div>
+  </div>
+  <div id="hint"></div>
+  <div id="toast"></div>
+  <div id="street"></div>
+  <div id="credit">Map data © OpenStreetMap contributors</div>
+  <div id="banner" hidden></div>
+</div>
+
+<div id="touch" hidden>
+  <div id="stick"><div id="knob"></div></div>
+  <button class="tb" id="b-attack" data-act="attack">HIT</button>
+  <button class="tb" id="b-use" data-act="use">CAR</button>
+  <button class="tb" id="b-grenade" data-act="throwGrenade">BOMB</button>
+  <button class="tb" id="b-weapon" data-act="nextWeapon">SWAP</button>
+  <button class="tb" id="b-jump" data-act="jump">JUMP</button>
+  <button class="tb" id="b-boost" data-act="boost">NOS</button>
+  <button class="tb" id="b-interact" data-act="interact" hidden>E</button>
+  <button class="tb drv" id="b-horn" data-act="horn">BEEP</button>
+  <button class="tb drv" id="b-radio" data-act="radio">RADIO</button>
+  <button class="tb drv" id="b-cam" data-act="cam">CAM</button>
+  <button class="tb" id="b-map" data-act="map">MAP</button>
+  <div id="cross"></div>
+</div>
+
+<div id="start">
+  <div class="card">
+    <h1>TLV MAYHEM</h1>
+    <p class="sub" data-he="הרחובות האמיתיים של תל אביב. בלי סיפור. רק בלגן.">The real streets of Tel Aviv. No story. Just mess.</p>
+    <div id="keys" class="controls">
+      <div data-he="<b>W A S D</b> הליכה / נהיגה"><b>W A S D</b> move / drive</div><div data-he="<b>עכבר</b> להסתכל"><b>Mouse</b> look</div>
+      <div data-he="<b>קליק</b> (או <b>K</b>) מכה / ירי"><b>Click</b> (or <b>K</b>) hit / shoot</div><div data-he="<b>רווח</b> קפיצה / בלם יד"><b>Space</b> jump / handbrake drift</div>
+      <div data-he="<b>Shift</b> הליכה איטית / ניטרו"><b>Shift</b> walk / car nitro</div><div data-he="<b>גלגלת</b> זום"><b>Mouse wheel</b> zoom</div>
+      <div data-he="<b>F</b> לקחת רכב / לצאת"><b>F</b> take a car / get out</div><div data-he="<b>G</b> רימון"><b>G</b> throw grenade</div>
+      <div data-he="<b>E</b> לקנות, מוסך, עבודות (שירות, מונית, משלוחים)"><b>E</b> buy food, garage, jobs (sherut, taxi, delivery)</div><div data-he="<b>L</b> עברית / English"><b>L</b> English / עברית</div>
+      <div data-he="<b>Tab</b> החלפת נשק"><b>Tab</b> change weapon</div><div data-he="<b>M</b> קול"><b>M</b> sound on / off</div>
+      <div data-he="<b>P</b> איכות גרפיקה"><b>P</b> graphics quality</div><div data-he="<b>T</b> לדלג בשעות היום"><b>T</b> skip time of day</div>
+    </div>
+    <div id="taps" class="controls" hidden>
+      <div data-he="<b>אגודל שמאל</b> הליכה / נהיגה"><b>Left thumb</b> move / drive</div><div data-he="<b>גרירה בצד ימין</b> להסתכל"><b>Drag right side</b> look around</div>
+      <div data-he="<b>HIT</b> מכה / ירי"><b>HIT</b> punch / shoot</div><div data-he="<b>CAR</b> לקחת רכב / לצאת"><b>CAR</b> take a car / get out</div>
+      <div data-he="<b>BOMB</b> רימון"><b>BOMB</b> throw grenade</div><div data-he="<b>SWAP</b> החלפת נשק"><b>SWAP</b> change weapon</div>
+      <div data-he="<b>JUMP</b> קפיצה / בלם יד"><b>JUMP</b> jump / handbrake</div><div data-he="<b>NOS</b> ניטרו"><b>NOS</b> car nitro</div>
+      <div data-he="<b>BUY / JOB / FIX</b> מופיע ליד דוכן, מוסך או במונית"><b>BUY / JOB / FIX</b> shows up at food stands, garages, in a taxi</div>
+    </div>
+    <button id="play" disabled>Loading…</button>
+    <button id="beach" class="small beachbtn" data-he="🏖 להתחיל בחוף גורדון">🏖 Start at the beach (Gordon)</button>
+    <button id="lang" class="small" data-he="English">עברית</button>
+    <button id="gfx" class="small"></button>
+    <p id="err"></p>
+  </div>
+</div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
