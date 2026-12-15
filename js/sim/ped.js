@@ -5,12 +5,14 @@ import { resolveCircle, nearestRoad, lineClear, coastAt, onRoad } from './map.js
 import { heatLevel, emit } from './score.js';
 import { damagePlayer, damagePed } from './combat.js';
 import { damageVehicle } from './vehicle.js';
+import { copGun, gunFight } from './copai.js';
+import { makeLook, styleAt, STYLES } from './folk.js';
 
 const SCARE = { explosion: 30, shot: 25, crash: 10, hit: 12, die: 12, punch: 8, whack: 12, fire: 15, shotgun: 25 };
 // what makes a tough guy turn round and come for you instead of running
 const PROVOKE = { punch: 1, whack: 1, shot: 1, shotgun: 1, die: 1, hit: 1 };
 export const BUST_TIME = 1.2;
-export const PED_CAP = 84;   // never more people than this, however they appear (walkers + street life + police)
+export const PED_CAP = 100;   // never more people than this, however they appear (walkers + street life + police)
 export const GRAVITY = 22;
 export const DOWN_TIME = 1.6;   // an alive person knocked flat lies this long (plus a little), then gets up dizzy
 export const DIZZY_TIME = 1.5;
@@ -25,8 +27,16 @@ export function spawnPed(world, x, z, opts = {}) {
   const id = world.nextId++;
   const cop = !!opts.cop, role = opts.role || null;
   const r = (k) => dice(id, k);
-  const tough = !cop && !role && r(1) < 0.04;
-  const arm = cop ? null : tough ? (r(2) < 0.5 ? 'bat' : 'knife') : !role && r(2) < 0.08 ? (r(3) < 0.5 ? 'bat' : 'knife') : null;
+  // who they are (sim/folk.js): the style comes from the place, the hour and their role; the look from their id
+  let style = opts.style || (cop ? 'cop' : ROLE_STYLE[role] || null);
+  const calm = !role;
+  if (!style) style = world.map ? styleAt(world.map, x, z, world.hour ?? null, r(40)) : 'local';
+  if (!opts.style && STYLES[style] && STYLES[style].safe) style = 'local';   // protected people only come when asked for (spawn.js, life.js)
+  const tough = !cop && calm && !(STYLES[style] && STYLES[style].safe) && !opts.noTough && r(1) < 0.04;
+  if (tough) style = 'tough';
+  const safe = !!(STYLES[style] && STYLES[style].safe);
+  const arm = cop || safe ? null : tough ? (r(2) < 0.5 ? 'bat' : 'knife') : calm && r(2) < 0.08 && !['parent', 'oldman', 'oldwoman', 'elegant', 'religious'].includes(style) ? (r(3) < 0.5 ? 'bat' : 'knife') : null;
+  const look = makeLook(id, style);
   const ped = {
     id, x, z, yaw: world.rng() * 6.28, hp: cop ? 80 : tough ? 90 : 50, cop,
     state: opts.state || (cop ? 'chase' : 'walk'), a: null, side: world.rng() < 0.5 ? 1 : -1,
@@ -36,9 +46,11 @@ export function spawnPed(world, x, z, opts = {}) {
     // body: height, velocity, tumble angles (rx forward/back, rz sideways) and their spin
     y: 0, vx: 0, vy: 0, vz: 0, air: false, lying: false, rx: 0, rz: 0, wx: 0, wz: 0,
     downT: 0, upT: 0, upFrom: 0, dizzyT: 0, stagT: 0, burnT: 0, tackleT: 0, windT: null,
-    role, tough, arm, phone: !cop && !tough && r(5) < (role === 'stroll' ? 0.25 : 0.1), wantsDog: !cop && !tough && !arm && r(6) < (role === 'stroll' ? 0.3 : 0.05),
-    pose: opts.pose || null,
+    role, tough, arm, phone: !cop && !tough && (look.carry.includes('phone') || (!look.carry.length && r(5) < (role === 'stroll' ? 0.2 : 0.06))),
+    wantsDog: !cop && !tough && !arm && !safe && !look.carry.includes('trolley') && !look.carry.includes('board') && (look.smallDog || r(6) < (role === 'stroll' ? 0.4 : calm || role === 'cafe' || role === 'park' ? 0.3 : 0.05)),
+    pose: opts.pose || null, style, look, safe,
   };
+  ped.speed *= look.speed;
   if (ped.phone) ped.speed *= 0.75;
   if (tough) ped.speed += 0.3;
   world.peds.push(ped);
@@ -64,7 +76,8 @@ function initWalk(world, ped) {
 export const pavementOffset = (road) => road.width / 2 + (road.width <= 6 ? 1.0 : 1.8);
 
 function moveTo(world, ped, tx, tz, speed, dt, radius = 0.35) {
-  const ang = angleTo(ped.x, ped.z, tx, tz);
+  let ang = angleTo(ped.x, ped.z, tx, tz);
+  if (ped.weave) ang += ped.weave;
   ped.yaw = turnTowards(ped.yaw, ang, 8 * dt);
   const r = resolveCircle(world.map, ped.x + Math.sin(ang) * speed * dt, ped.z + Math.cos(ang) * speed * dt, radius);
   ped.x = r.x; ped.z = r.z;
@@ -73,7 +86,24 @@ function moveTo(world, ped, tx, tz, speed, dt, radius = 0.35) {
   return r.hit;
 }
 
+// walking together: a friend keeps beside (or just behind) the one leading, chatting
+function stepCompanion(world, ped, dt) {
+  const L = ped.lead;
+  if (!L || L.state !== 'walk' || !world.peds.includes(L)) { ped.lead = null; ped.a = null; return false; }
+  const sy = Math.sin(L.yaw), cy = Math.cos(L.yaw), o = ped.leadOff;
+  const tx = L.x + cy * o.side - sy * o.back, tz = L.z - sy * o.side - cy * o.back;
+  const d = Math.hypot(tx - ped.x, tz - ped.z);
+  if (d > 25) { ped.lead = null; ped.a = null; return false; }
+  if (d > 0.25) moveTo(world, ped, tx, tz, Math.min(L.speed * 1.6 + 0.4, Math.max(0.3, d * 2.2)), dt, 0.25);
+  if (!L.moving && d < 0.6) ped.yaw = turnTowards(ped.yaw, angleTo(ped.x, ped.z, L.x, L.z), 4 * dt);   // stopped: face each other and talk
+  return true;
+}
+
 function stepWalk(world, ped, dt) {
+  if (ped.lead && stepCompanion(world, ped, dt)) return;
+  // now and then someone stops: to check the phone, look at a shop window, wait for nothing in particular
+  if (ped.pauseT > 0) { ped.pauseT -= dt; if (ped.pauseLook) ped.yaw = turnTowards(ped.yaw, ped.pauseLook, 2 * dt); return; }
+  if (!ped.role && world.rng() < dt * 0.035) { ped.pauseT = 1.2 + world.rng() * 3.5; ped.pauseLook = world.rng() < 0.5 ? ped.yaw + (world.rng() < 0.5 ? 1.4 : -1.4) : null; return; }
   const a = ped.a || initWalk(world, ped);
   if (!a) return;
   // crossing a street at a junction (or at a dead end): straight over, quickly
@@ -154,10 +184,11 @@ function stepFlee(world, ped, dt) {
     const n = nearestRoad(world.map, ax, az);
     if (n) { const d = n.dir, a1 = d, a2 = d + Math.PI; ped.fleeYaw = Math.abs(wrapAngle(a1 - ped.fleeYaw)) < Math.abs(wrapAngle(a2 - ped.fleeYaw)) ? a1 : a2; }
   }
-  const hit = moveTo(world, ped, ped.x + Math.sin(ped.fleeYaw) * 5, ped.z + Math.cos(ped.fleeYaw) * 5, ped.burnT > 0 ? 6.5 : 5.5, dt);
+  const st = ped.style, fast = ped.burnT > 0 ? 6.5 : st === 'parent' ? 4.6 : st === 'oldman' || st === 'oldwoman' ? 4.6 : st === 'downluck' ? 3.6 : 5.5;
+  const hit = moveTo(world, ped, ped.x + Math.sin(ped.fleeYaw) * 5, ped.z + Math.cos(ped.fleeYaw) * 5, fast, dt);
   if (hit) ped.fleeYaw += 0.9 + world.rng() * 1.5;
   ped.fleeT -= dt;
-  if (ped.fleeT <= 0 && ped.burnT <= 0) { ped.state = 'walk'; ped.a = null; ped.fleeYaw = null; }
+  if (ped.fleeT <= 0 && ped.burnT <= 0) { ped.state = 'walk'; ped.a = null; ped.fleeYaw = null; ped.act = null; }
 }
 
 export function strikeDamage(ped) {
@@ -214,6 +245,8 @@ function stepCopPed(world, ped, dt) {
     emit(world, 'tackle', p.x, p.z);
     return false;
   }
+  // two stars and up: cover, lean-outs, flanking, and a clear tell before every burst (sim/copai.js)
+  if (copGun(world, ped, dt, d, level, moveTo)) return !p.inVehicle && d < 1.6;
   const keep = level >= 2 && !p.inVehicle ? 7 : 1.1;
   if (d > keep) moveTo(world, ped, p.x, p.z, 5, dt);
   else ped.yaw = angleTo(ped.x, ped.z, p.x, p.z);
@@ -244,10 +277,92 @@ function stepPlay(world, ped, dt) {
   }
 }
 
+// people weave round each other on a busy pavement: someone close in front makes you step a little to one side
+function crowdGrid(peds) {
+  const g = new Map();
+  for (const e of peds) { if (e.state === 'dead') continue; const k = Math.floor(e.x / 3) * 100003 + Math.floor(e.z / 3); let l = g.get(k); if (!l) g.set(k, (l = [])); l.push(e); }
+  return g;
+}
+function weave(g, ped) {
+  const fx = Math.sin(ped.yaw), fz = Math.cos(ped.yaw), cx = Math.floor(ped.x / 3), cz = Math.floor(ped.z / 3);
+  let turn = 0;
+  for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+    const l = g.get((cx + i) * 100003 + cz + j);
+    if (l) for (const o of l) {
+      if (o === ped || o === ped.lead || o.lead === ped) continue;
+      const dx = o.x - ped.x, dz = o.z - ped.z, ahead = dx * fx + dz * fz;
+      if (ahead <= 0 || ahead > 1.6) continue;
+      const side = dx * fz - dz * fx;
+      if (Math.abs(side) < 0.75) turn += (side >= 0 ? -1 : 1) * 0.5 * (1 - ahead / 1.6);
+    }
+  }
+  return Math.max(-0.7, Math.min(0.7, turn));
+}
+
+const ZIPPY = new Set(['scooter', 'bicycle', 'moped', 'escooter']);
+// a scooter coming straight at you: a quick hop sideways (and a word for the rider now and then)
+function dodge(world, ped, zips, dt) {
+  if (ped.hopT > 0) {
+    ped.hopT -= dt;
+    const r = resolveCircle(world.map, ped.x + ped.hopX * dt, ped.z + ped.hopZ * dt, 0.3);
+    ped.x = r.x; ped.z = r.z; ped.moving = true; ped.walkPhase += dt * 8;
+    return true;
+  }
+  if (ped.state === 'sit' && ped.pose && ped.pose !== 'stand') return false;
+  for (const v of zips) {
+    if (v === ped) continue;
+    const dx = ped.x - v.x, dz = ped.z - v.z;
+    if (Math.abs(dx) > 5 || Math.abs(dz) > 5) continue;
+    const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw), ahead = dx * fx + dz * fz, side = dx * fz - dz * fx;
+    if (ahead < 0 || ahead > 4.5 || Math.abs(side) > 1.1) continue;
+    const s = side >= 0 ? 1 : -1;
+    ped.hopT = 0.35; ped.hopX = fz * s * 4.5; ped.hopZ = -fx * s * 4.5; ped.hopAt = world.t;
+    if (world.rng() < 0.25) emit(world, 'say', ped.x, ped.z, { id: ped.id, text: HOP[Math.floor(world.rng() * HOP.length)], mood: 1 });
+    return true;
+  }
+  return false;
+}
+const HOP = ['וואו!', 'על המדרכה?!', 'יא מטורף!', 'תיזהר!', 'יש שביל אופניים!'];
+
+// a person keeps to their seat or spot (a queue moves up: the spot can change, so they walk to it)
+function stepSeat(world, ped, dt) {
+  const s = ped.seat, d = Math.hypot(s.x - ped.x, s.z - ped.z);
+  if (d > 0.15 && (ped.state === 'queue' || (ped.pose === 'stand' && d > 0.3))) { moveTo(world, ped, s.x, s.z, ped.state === 'queue' ? 1.1 : 1.3, dt, 0.2); return; }
+  if (d > 0.6 && ped.state === 'vend') { moveTo(world, ped, s.x, s.z, 1.4, dt, 0.2); return; }
+  ped.x = s.x; ped.z = s.z; ped.yaw = turnTowards(ped.yaw, s.yaw, 6 * dt);
+}
+
+// browsing a market or strolling across a square: slow wandering around ped.home, stopping to look
+function stepBrowse(world, ped, dt) {
+  const h = ped.home;
+  if (!h) { ped.state = 'walk'; return; }
+  const buy = ped.buyAt;
+  if (buy) {
+    if (Math.hypot(buy.x - ped.x, buy.z - ped.z) > 1.2) { moveTo(world, ped, buy.x, buy.z, ped.speed * 0.9, dt, 0.25); return; }
+    ped.yaw = turnTowards(ped.yaw, buy.yaw, 6 * dt);
+    return;   // (life.js finishes the sale)
+  }
+  if (ped.waitT > 0) { ped.waitT -= dt; return; }
+  if (!ped.goal || Math.hypot(ped.goal.x - ped.x, ped.goal.z - ped.z) < 0.6) {
+    if (ped.goal && world.rng() < 0.6) { ped.waitT = 1 + world.rng() * 4; ped.goal = null; return; }
+    const along = h.dir !== undefined, k = (world.rng() * 2 - 1) * h.r;
+    const gx = along ? h.x + Math.sin(h.dir) * k + Math.cos(h.dir) * (world.rng() * 2 - 1) * (h.w || 1.5) : h.x + (world.rng() * 2 - 1) * h.r;
+    const gz = along ? h.z + Math.cos(h.dir) * k - Math.sin(h.dir) * (world.rng() * 2 - 1) * (h.w || 1.5) : h.z + (world.rng() * 2 - 1) * h.r;
+    ped.goal = { x: gx, z: gz, t: world.t };
+  }
+  const hit = moveTo(world, ped, ped.goal.x, ped.goal.z, ped.speed * 0.6, dt, 0.25);
+  if (hit || world.t - ped.goal.t > 12) ped.goal = null;
+}
+
+// what someone's role makes them look like (the rest come from the place: sim/folk.js)
+const ROLE_STYLE = { jog: 'runner', sun: 'beach', matkot: 'beach', volley: 'beach', foot: 'beach', courier: 'courier', artik: 'artik', gym: 'runner',
+  drum: 'busker', dance: 'boho', vendor: 'vendor', fan: 'fanY' };
+
 // Throw a person through the air. Used by melee, shotguns and explosions here, and by cars hitting people.
 // A small push with no lift is just a stagger (or a slide for someone already on the ground).
 export function knockPed(world, ped, vx, vy, vz) {
   if (!ped) return;
+  if (ped.safe) { stepAside(world, ped, ped.x - vx, ped.z - vz); return; }   // soldiers, parents with babies: scenery, never hurt
   const sp = Math.hypot(vx, vz);
   if (!ped.air && (ped.lying || (vy < 1.5 && sp < 3.2))) {
     ped.vx = vx; ped.vz = vz;
@@ -328,7 +443,17 @@ function stepBody(world, ped, dt) {
   return false;
 }
 
+// protected scenery (babies, strollers, soldiers): nothing touches them, they just hurry away
+export function stepAside(world, ped, fx, fz) {
+  ped.burnT = 0;
+  if (ped.state === 'flee') return;
+  ped.pose = null; ped.seat = null;
+  ped.state = 'flee'; ped.fleeX = fx; ped.fleeZ = fz; ped.fleeT = 6; ped.fleeYaw = null;
+}
+
 function scareOff(world, ped, ev) {
+  // market sellers duck behind the stall and come back up when it is over
+  if (ped.state === 'vend' || ped.state === 'duck') { ped.state = 'duck'; ped.duckT = 4 + world.rng() * 3; if (world.rng() < 0.3) shout(world, ped); return; }
   if (ped.state !== 'flee' && world.rng() < (ped.state === 'sit' || ped.state === 'play' ? 0.35 : 0.2)) shout(world, ped);
   if (ped.pose === 'lie') { ped.upFrom = -Math.PI / 2; ped.rx = ped.upFrom; ped.upT = 0.4; ped.quickUp = true; }
   ped.pose = null; ped.seat = null;
@@ -338,11 +463,16 @@ function scareOff(world, ped, ev) {
 export function stepPeds(world, dt) {
   const p = world.player;
   const scares = world.events.filter((e) => SCARE[e.type] && !e.onPlayer);
+  // electric scooters and bikes zipping along the pavement: people hop out of the way
+  const grid = crowdGrid(world.peds);
+  const zips = world.vehicles ? world.vehicles.filter((v) => !v.dead && Math.abs(v.speed || 0) > 3 && ZIPPY.has(v.type)) : [];
+  for (const q of world.peds) if ((q.role === 'escoot' || q.role === 'courier') && q.moving && q.state === 'walk') zips.push(q);   // riders on the pavement too
   let arresting = false;
   for (const ped of world.peds) {
     const busy = stepBody(world, ped, dt);
     if (ped.state === 'dead') { ped.deadT += dt; continue; }
     ped.moving = false;
+    if (ped.burnT > 0 && ped.safe) stepAside(world, ped, ped.x, ped.z);
     if (ped.burnT > 0) {
       ped.burnT -= dt;
       damagePed(world, ped, 10 * dt, !!ped.burnBy, ped.x, ped.z);
@@ -370,11 +500,15 @@ export function stepPeds(world, dt) {
         break;
       }
     }
+    if (zips.length && ped.state !== 'fight' && dodge(world, ped, zips, dt)) continue;
+    ped.weave = (ped.state === 'walk' || ped.state === 'browse') ? weave(grid, ped) : 0;
     if (ped.state === 'walk') { if (ped.role === 'jog' || ped.role === 'stroll') stepPromenade(world, ped, dt); else stepWalk(world, ped, dt); }
     else if (ped.state === 'flee') stepFlee(world, ped, dt);
-    else if (ped.state === 'fight') stepFight(world, ped, dt);
+    else if (ped.state === 'fight') { if (!gunFight(world, ped, dt, moveTo)) stepFight(world, ped, dt); }   // some toughs carry a pistol (copai.js)
     else if (ped.state === 'play') stepPlay(world, ped, dt);
-    else if (ped.state === 'sit' && ped.seat) { ped.x = ped.seat.x; ped.z = ped.seat.z; ped.yaw = ped.seat.yaw; }
+    else if ((ped.state === 'sit' || ped.state === 'vend' || ped.state === 'queue') && ped.seat) stepSeat(world, ped, dt);
+    else if (ped.state === 'browse') stepBrowse(world, ped, dt);
+    else if (ped.state === 'duck') { ped.duckT -= dt; if (ped.duckT <= 0) ped.state = 'vend'; }
   }
   if (arresting && !p.dead) {
     world.bustT += dt;

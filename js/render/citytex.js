@@ -22,7 +22,22 @@ export const SHOP_LOOK = {
   butcher: ['אטליז', 'BUTCHER', '#8c1d1d', '#ffffff', 'food'], wine: ['יין', 'WINE', '#5b1030', '#f0d7a0', 'bottles'],
   hardware: ['כלי בית', 'HARDWARE', '#d9791e', '#1c1c1c', 'shelves'], bank: ['בנק', 'BANK', '#0e3d6b', '#ffffff', 'white'],
   hummus: ['חומוס', 'HUMMUS', '#b8860b', '#fffbe8', 'food'], laundry: ['מכבסה', 'LAUNDRY', '#3aa1c9', '#ffffff', 'white'],
+  shop: ['חנות', 'SHOP', '#4a4f8c', '#ffffff', 'clothes'], hotel: ['מלון', 'HOTEL', '#1d2a44', '#e8d29a', 'counter'],
+  gym: ['חדר כושר', 'GYM', '#111111', '#7ee04a', 'white'], culture: ['תרבות', 'GALLERY', '#f2f0ea', '#b3262e', 'white'],
+  spices: ['תבלינים', 'SPICES', '#8a3b12', '#ffd27a', 'spices'], deli: ['מעדנייה', 'DELI', '#2f4f2f', '#f5e6c0', 'counter'],
 };
+// the colours a shop's own name sign is painted in, by kind: [board, letters, style]
+// style: 'board' painted board, 'box' white light box, 'neon' dark with glowing letters, 'wood' wooden board, 'brass' dark with gold
+export function signLook(kind, seed) {
+  if (kind === 'banner_red') return ['#d32f2f', '#ffffff', 'board'];
+  if (kind === 'banner_yellow') return ['#f2d21d', '#1e4fb4', 'board'];
+  if (kind === 'landmark') return ['#ffffff', '#1d2a44', 'box'];
+  const L = SHOP_LOOK[kind] || SHOP_LOOK.shop;
+  const styles = { bar: 'neon', icecream: 'box', pharmacy: 'box', optician: 'box', bank: 'box', jewelry: 'brass', hotel: 'brass', wine: 'brass',
+    cafe: 'wood', bakery: 'wood', restaurant: 'wood', spices: 'wood', deli: 'wood', gym: 'neon', sushi: 'neon', culture: 'box' };
+  const pick = styles[kind] && seed < 0.7 ? styles[kind] : ['board', 'board', 'box', 'neon', 'wood'][Math.floor(seed * 5)];
+  return [L[2], L[3], pick];
+}
 
 export function buildAtlas() {
   const canvas = document.createElement('canvas');
@@ -43,6 +58,7 @@ export function buildAtlas() {
     g.drawImage(canvas, x, y, PAD, h, x + w, y, PAD, h);
     g.drawImage(canvas, x - PAD, y + h - PAD, w + PAD * 2, PAD, x - PAD, y - PAD, w + PAD * 2, PAD);
     g.drawImage(canvas, x - PAD, y, w + PAD * 2, PAD, x - PAD, y + h, w + PAD * 2, PAD);
+    if (y + h > S) console.warn('[city] atlas full: ' + name);
     cells[name] = [x / S, 1 - (y + h) / S, w / S, h / S];
     cx += w + PAD * 2; rowH = Math.max(rowH, h + PAD * 2);
   }
@@ -156,6 +172,37 @@ export function buildAtlas() {
     trisim(x, 16, 34, 56, 56, 0.35 + r() * 0.4);
     acUnit(x, 86, 70, 1.25); R(x, '#888', 99, 87, 1, 20);
     R(x, '#d4d0c6', 14, 90, 60, 4);
+  });
+  add('modern', 128, 128, (x, w, h, r) => {    // a new block (2000s on): white render, big glazing, glass balcony rails
+    plaster(x, w, h, r, '#f6f6f4', 0.02);
+    glass(x, 10, 18, 108, 84, true); R(x, '#e8e8e6', 62, 18, 4, 84);
+    R(x, 'rgba(200,225,235,.55)', 4, 74, 120, 30); R(x, '#d0d6da', 4, 72, 120, 3); R(x, '#bfc6cb', 0, 108, w, 6);
+  });
+  add('eclectic', 128, 128, (x, w, h, r) => {  // the 1920s eclectic houses: arched windows, ornament bands, ochre plaster
+    plaster(x, w, h, r, '#f3e6cc', 0.09);
+    R(x, '#e2cfa8', 0, 8, w, 6); R(x, '#d9c39a', 0, 112, w, 5);
+    for (const a of [22, 72]) { arch(x, a - 3, 27, 40, 68, '#e7d6b4'); arch(x, a, 30, 34, 62, '#4f6f8f'); glass(x, a + 3, 50, 28, 40); R(x, '#7a5a3a', a + 16, 30, 2, 62); }
+    R(x, '#cdb68c', 16, 96, 96, 4);
+  });
+  add('stair', 64, 128, (x, w, h, r) => {      // the stairwell's tall strip of glass blocks / thermometer window
+    R(x, '#f1efe9', 0, 0, w, h);
+    R(x, '#b9c9cf', 14, 0, 36, h);
+    for (let i = 4; i < h; i += 9) R(x, '#dfe9ec', 16, i, 32, 6);
+    R(x, '#e7e3da', 12, 0, 2, h); R(x, '#e7e3da', 50, 0, 2, h);
+  });
+  add('rocks', 128, 128, (x, w, h, r) => {     // breakwater boulders
+    R(x, '#8d877c', 0, 0, w, h);
+    for (let i = 0; i < 40; i++) {
+      const cx = r() * w, cy = r() * h, rr = 5 + r() * 11, g = 110 + r() * 70;
+      x.fillStyle = `rgb(${g},${g - 6},${g - 14})`; x.beginPath(); x.ellipse(cx, cy, rr, rr * (0.6 + r() * 0.4), r() * 3, 0, 7); x.fill();
+      x.fillStyle = 'rgba(255,255,255,.12)'; x.beginPath(); x.ellipse(cx - rr * 0.2, cy - rr * 0.25, rr * 0.5, rr * 0.3, 0, 0, 7); x.fill();
+    }
+    speckle(x, w, h, r, 1500, ['rgba(0,0,0,.12)', 'rgba(255,255,255,.08)'], 2);
+  });
+  add('deck', 256, 128, (x, w, h, r) => {      // the wavy wooden deck of the old port
+    R(x, '#b98a5a', 0, 0, w, h);
+    for (let y = 0; y < h; y += 8) { R(x, `rgba(60,35,15,${0.25 + r() * 0.15})`, 0, y, w, 1.5); R(x, `rgba(255,230,190,${0.05 + r() * 0.08})`, 0, y + 2, w, 3); }
+    for (let i = 0; i < 40; i++) R(x, 'rgba(60,35,15,.35)', r() * w, Math.floor(r() * 16) * 8, 1.5, 8);
   });
   add('sixties2', 128, 128, (x, w, h, r) => {
     plaster(x, w, h, r, '#ece7dc', 0.06);
@@ -282,6 +329,9 @@ export function buildAtlas() {
       shelf(b + 60); shelf(b + 88);
       const cols = kind === 'bread' ? ['#c8842a', '#e0a64a', '#a8641e'] : kind === 'flowers' ? ['#e33', '#fc3', '#f6c', '#fff', '#a3f'] : ['#f80', '#e33', '#fc3', '#3a5'];
       for (const y of [b + 60, b + 88]) for (let i = a + 10; i < a + w - 10; i += 11) { x.fillStyle = cols[Math.floor(r() * cols.length)]; x.beginPath(); x.arc(i, y - 5, 5, 0, 7); x.fill(); }
+    } else if (kind === 'spices') {
+      shelf(b + 50); shelf(b + 88);
+      for (const y of [b + 50, b + 88]) for (let i = a + 8; i < a + w - 14; i += 16) { x.fillStyle = ['#c0392b', '#e67e22', '#f1c40f', '#8e6b3a', '#6b8e23', '#a0522d'][Math.floor(r() * 6)]; x.beginPath(); x.moveTo(i, y); x.lineTo(i + 7, y - 14); x.lineTo(i + 14, y); x.fill(); }
     } else if (kind === 'screens') {
       for (let i = 0; i < 6; i++) { R(x, '#111', a + 10 + i * 26, b + 30, 18, 32); R(x, `hsl(${r() * 360},70%,60%)`, a + 12 + i * 26, b + 33, 14, 26); }
       R(x, '#fff', a, b + 70, w, 32);
@@ -381,7 +431,7 @@ export function buildAtlas() {
     R(x, '#1d5f8c', 0, 112, w, 6); R(x, '#fff', 0, 0, w, 6); R(x, '#fff', 0, h - 6, w, 6);
     x.fillStyle = '#d23a2e'; x.beginPath(); x.moveTo(30, 160); x.lineTo(60, 128); x.lineTo(90, 160); x.fill();
   });
-  add('water', 256, 256, (x, w, h, r) => { R(x, '#ffffff', 0, 0, w, h); });
+  add('water', 32, 32, (x, w, h, r) => { R(x, '#ffffff', 0, 0, w, h); });
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -443,4 +493,85 @@ export function signBoard() {
     if (s && --s.refs <= 0) { slots.delete(key); free.push(s.i); }
   }
   return { tex, take, give };
+}
+
+// A picture made of equal slots that chunks borrow while they are built and give back when they are dropped: the shop
+// name signs and the house-number plates are painted into it on demand. When it is full, take() says null and the
+// caller falls back to something plain. One texture for all chunks keeps it to one draw call per chunk.
+function slotPool(width, height, sw, sh, paint) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width; canvas.height = height;
+  const g = canvas.getContext('2d');
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  const cols = Math.floor(width / sw), rows = Math.floor(height / sh), slots = new Map(), free = [];
+  for (let i = cols * rows - 1; i >= 0; i--) free.push(i);
+  let dirty = false;
+  function take(key, ...args) {
+    let s = slots.get(key);
+    if (s) { s.refs++; return s.uv; }
+    if (!free.length) return null;
+    const i = free.pop(), ox = (i % cols) * sw, oy = Math.floor(i / cols) * sh;
+    g.save(); g.translate(ox, oy); g.beginPath(); g.rect(0, 0, sw, sh); g.clip(); g.clearRect(0, 0, sw, sh);
+    paint(g, sw, sh, ...args);
+    g.restore();
+    dirty = true;
+    s = { i, refs: 1, uv: [(ox + 1) / width, 1 - (oy + sh - 1) / height, (sw - 2) / width, (sh - 2) / height] };
+    slots.set(key, s);
+    return s.uv;
+  }
+  function give(key) { const s = slots.get(key); if (s && --s.refs <= 0) { slots.delete(key); free.push(s.i); } }
+  // one upload after a whole chunk took its slots
+  function flush() { if (dirty) { tex.needsUpdate = true; dirty = false; } }
+  return { tex, take, give, flush, used: () => slots.size, size: cols * rows };
+}
+
+const HEB = /[֐-׿]/;
+function fitText(g, text, font, size, maxW) {
+  let s = size;
+  g.font = `bold ${s}px ${font}`;
+  while (g.measureText(text).width > maxW && s > 9) { s -= 1; g.font = `bold ${s}px ${font}`; }
+  return s;
+}
+// Shop name signs: 192×40 px each (a board about 5 m × 0.75 m), the shop's real name in Hebrew and/or Latin letters,
+// painted in the colours of its kind with a few different sign styles. Text only: no logos.
+export function shopSignPool() {
+  return slotPool(2048, 2048, 192, 40, (g, w, h, en, he, kind, seed) => {
+    const [bg, fg, style] = signLook(kind, seed);
+    const font = '"Noto Sans Hebrew", Arial, sans-serif';
+    let board = bg, ink = fg;
+    if (style === 'box') { board = '#fbfbf6'; ink = bg === '#ffffff' || bg === '#efe7e0' || bg === '#f2f0ea' ? fg : bg; }
+    if (style === 'neon') { board = '#15121a'; ink = fg === '#ffffff' ? '#7fe6ff' : fg; }
+    if (style === 'brass') { board = '#1b1b1f'; ink = '#e2c271'; }
+    if (style === 'wood') { board = '#7a5432'; ink = '#fbefd5'; }
+    g.fillStyle = board; g.fillRect(0, 0, w, h);
+    if (style === 'wood') for (let y = 3; y < h; y += 6) { g.fillStyle = 'rgba(40,20,5,.25)'; g.fillRect(0, y, w, 1); }
+    if (style === 'box') { g.fillStyle = 'rgba(0,0,0,.08)'; g.fillRect(0, h - 4, w, 4); }
+    g.strokeStyle = style === 'brass' ? '#e2c271' : 'rgba(0,0,0,.35)'; g.lineWidth = 2; g.strokeRect(1, 1, w - 2, h - 2);
+    g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = ink;
+    if (style === 'neon') { g.shadowColor = ink; g.shadowBlur = 6; }
+    const main = he || en, second = he && en ? en : '';
+    g.direction = HEB.test(main) ? 'rtl' : 'ltr';
+    if (second) {
+      fitText(g, main, font, 21, w - 14); g.fillText(main, w / 2, 15);
+      g.direction = 'ltr'; fitText(g, second.toUpperCase(), 'Arial, sans-serif', 11, w - 20); g.fillText(second.toUpperCase(), w / 2, 32);
+    } else {
+      const txt = HEB.test(main) ? main : main.length < 14 ? main.toUpperCase() : main;
+      fitText(g, txt, font, 24, w - 14); g.fillText(txt, w / 2, h / 2 + 1);
+    }
+    g.shadowBlur = 0;
+  });
+}
+// The classic Tel Aviv blue enamel house-number plate: white border, the number big, the street name small above it.
+export function housePlatePool() {
+  return slotPool(2048, 1024, 64, 48, (g, w, h, num, street) => {
+    g.fillStyle = '#ffffff'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#1d4f9c';
+    g.beginPath(); g.roundRect ? g.roundRect(2, 2, w - 4, h - 4, 5) : g.rect(2, 2, w - 4, h - 4); g.fill();
+    g.strokeStyle = '#ffffff'; g.lineWidth = 1.5; g.strokeRect(5, 5, w - 10, h - 10);
+    g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.direction = 'rtl'; fitText(g, street || '', '"Noto Sans Hebrew", Arial, sans-serif', 10, w - 14); g.fillText(street || '', w / 2, 13);
+    g.direction = 'rtl'; fitText(g, num, '"Noto Sans Hebrew", Arial, sans-serif', 24, w - 16); g.fillText(num, w / 2, 31);
+  });
 }

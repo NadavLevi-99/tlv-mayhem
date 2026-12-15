@@ -4,8 +4,11 @@
 import { randomRoadPointNear, buildingAt, onRoad, walkable, coastAt, resolveCircle, shoreAt } from './map.js';
 import { spawnPed, PED_CAP } from './ped.js';
 import { angleTo } from './geom.js';
+import { stepFolk, packedHere } from './folklife.js';
+import { pickFrom, mixFor } from './folk.js';
+import { zoneAt } from './plan.js';
 
-export const LIFE = { cap: 40, near: 38, far: 95, gone: 140, cafes: 14, beach: 14, prom: 7, dogs: 8 };
+export const LIFE = { cap: 44, near: 24, far: 95, gone: 140, cafes: 14, beach: 12, prom: 14, dogs: 24 };
 
 function setup(world) {
   if (!world.life) world.life = { groups: [], t: 0, taken: new Set() };
@@ -28,31 +31,40 @@ export function stepLife(world, dt) {
     if (Math.hypot(g.x - p.x, g.z - p.z) < LIFE.gone) continue;
     L.groups.splice(i, 1);
     if (g.seat !== undefined) L.taken.delete(g.seat);
+    g.release?.();
     world.decor = world.decor.filter((d) => d.group !== g.id);
     world.peds = world.peds.filter((e) => e.life !== g.id || Math.hypot(e.x - p.x, e.z - p.z) < 100);
   }
   // walkers who own a dog get one at their heel
   for (const d of world.dogs) if (!d.free && (d.owner.state === 'dead' || !world.peds.includes(d.owner))) { d.free = true; d.run = 2; }
-  if (world.dogs.length < LIFE.dogs) {
+  // Tel Aviv has a dog for every second person: walkers bring theirs, and at cafés and on benches it lies under the table
+  for (let k = 0; k < 2 && world.dogs.length < LIFE.dogs; k++) {
     for (const ped of world.peds) {
-      if (!ped.wantsDog || ped.dog || ped.state !== 'walk' || Math.hypot(ped.x - p.x, ped.z - p.z) > 120) continue;
+      if (!ped.wantsDog || ped.dog || Math.hypot(ped.x - p.x, ped.z - p.z) > 120) continue;
+      const sitting = ped.state === 'sit' && ped.pose === 'chair';
+      if (ped.state !== 'walk' && !sitting) continue;
       ped.dog = world.nextId++;
-      world.dogs.push({ id: ped.dog, x: ped.x + 0.6, z: ped.z, yaw: ped.yaw, owner: ped, free: false, run: 0, moving: false, color: ped.dog % 5, big: (ped.id % 3) === 0 });
+      const small = ped.look && ped.look.smallDog;
+      world.dogs.push({ id: ped.dog, x: ped.x + 0.6, z: ped.z, yaw: ped.yaw, owner: ped, free: false, run: 0, moving: false, color: ped.dog % 5, big: !small && (ped.id % 3) === 0, small, lie: sitting });
       break;
     }
   }
   if (!world.autoSpawn || p.dead) return;
-  let people = 0;
-  for (const e of world.peds) if (e.life && typeof e.life === 'number' && e.state !== 'dead') people++;   // (the beach games and jobs in israel.js count apart)
+  let people = 0, folk = 0;
+  const folkIds = new Set();
+  for (const g of L.groups) if (g.folk) folkIds.add(g.id);
+  for (const e of world.peds) if (e.life && typeof e.life === 'number' && e.state !== 'dead') { if (folkIds.has(e.life)) folk++; else people++; }   // (the beach games and jobs in israel.js count apart)
+  // the everyday scenes: market sellers, queues, backgammon, buskers, fans... (sim/folklife.js)
+  stepFolk(world, L, folk);
   if (people >= LIFE.cap || world.peds.length >= PED_CAP - 6) return;
   const count = { cafe: 0, beach: 0, prom: 0 };
   for (const g of L.groups) count[g.kind]++;
   const coast = coastAt(world.map, p.z);
   const beachNear = coast > 6 && p.x - coast < LIFE.far + 80;
   const options = [];
-  if (count.cafe < LIFE.cafes) options.push(spawnCafe);
+  if (count.cafe < (world.map.origin && packedHere(world) ? 4 : LIFE.cafes)) options.push(spawnCafe);
   if (beachNear && count.beach < LIFE.beach) options.push(spawnBeach, spawnBeach);
-  if (beachNear && count.prom < LIFE.prom) options.push(spawnPromenade);
+  if (beachNear && count.prom < LIFE.prom) options.push(spawnPromenade, spawnPromenade);
   if (options.length) world.rng.pick(options)(world, L);
 }
 
@@ -148,11 +160,19 @@ function spawnPromenade(world, L) {
   if (cz <= 6 || !sandy(map, z)) return;
   const lane = 63.5 + rng() * 11, x = cz + lane;
   if (!inRing(p, x, z, LIFE.near, LIFE.far + 10) || !walkable(map, x, z) || buildingAt(map, x, z, 0.6)) return;
-  const role = rng() < 0.45 ? 'jog' : 'stroll';
+  const dawn = world.hour != null && world.hour >= 5 && world.hour < 8.5;
+  const role = rng() < (dawn ? 0.75 : 0.45) ? 'jog' : 'stroll';
   const g = addGroup(world, L, 'prom', x, z);
-  const ped = spawnPed(world, x, z, { role });
-  ped.life = g.id; ped.lane = lane; ped.dir = rng() < 0.5 ? 1 : -1;
-  g.follow = ped;
+  const dir = rng() < 0.5 ? 1 : -1, mix = mixFor(zoneAt(map, x, z), 'promenade', world.hour ?? null);
+  // strollers often come two or three abreast (same pace, side by side); joggers mostly alone
+  const n = role === 'stroll' ? (rng() < 0.45 ? 1 : rng() < 0.7 ? 2 : 3) : rng() < 0.2 ? 2 : 1;
+  let speed = 0;
+  for (let i = 0; i < n && world.peds.length < PED_CAP - 2; i++) {
+    const st = role === 'stroll' ? pickFrom(mix, rng()) : undefined;
+    const ped = spawnPed(world, x + i * 0.75, z, st ? { role, style: st } : { role });
+    ped.life = g.id; ped.lane = lane + i * 0.75; ped.dir = dir;
+    if (i === 0) { speed = ped.speed; g.follow = ped; } else ped.speed = speed;
+  }
 }
 
 function stepDogs(world, dt) {
@@ -180,5 +200,11 @@ function stepDogs(world, dt) {
     const r = resolveCircle(world.map, d.x + Math.sin(a) * speed * dt, d.z + Math.cos(a) * speed * dt, 0.25);
     if (d.free && r.hit) d.yaw += 1.8;
     d.x = r.x; d.z = r.z;
+    if (d.park) {
+      // dog-park dogs stay inside their park, fence or no fence
+      const hw = (d.park.w || 14) / 2 - 0.6, hd = (d.park.d || 10) / 2 - 0.6;
+      const cx = Math.max(d.park.x - hw, Math.min(d.park.x + hw, d.x)), cz = Math.max(d.park.z - hd, Math.min(d.park.z + hd, d.z));
+      if (cx !== d.x || cz !== d.z) { d.x = cx; d.z = cz; d.yaw += 2.2; d.run = 0; }
+    }
   }
 }

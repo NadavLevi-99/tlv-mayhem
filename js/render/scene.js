@@ -5,12 +5,15 @@ import { createGfx } from './gfx.js';
 import { makePerson, posePerson, makeVehicle, charVehicle, makePickup, makeGas, makeHeli, makeCat, mat, BOX } from './models.js';
 import { buildingAt } from '../sim/map.js';
 import { createDriveFx } from './drive.js';
+import { GLASS_MAT, GLASS_FAR } from './carmodels.js';
 import { createRoadFx } from './roadfx.js';
 import { createParked } from './parked.js';
 import { createCrowd } from './crowd.js';
 import { createIsrael } from './israel.js';
 import { createEffects } from './effects.js';
 import { createProgressFx } from './progressfx.js';
+import { createShootFx } from './shootfx.js';
+import { createAimCam } from './aimcam.js';
 
 const HELI_SMOKE = 200;   // low on purpose: the pixel look, and fast on phones
 
@@ -38,6 +41,8 @@ export function createRenderer(canvas, map, opts = {}) {
       'ברחו!!!', 'מה קורה פה?!', 'די!!!', 'אלוהים!', 'תעזוב אותי!', 'פסיכי!', 'רוצו!', 'בחייאת!', 'מה נסגר?!', 'איזה בלגן!', 'וויי וויי!', 'יאללה מפה!', 'תיזהרו!', 'אני מצלם אותך!'],
     ['בוא בוא!', 'מה אתה רוצה?!', 'עכשיו אתה בצרות!', 'אתה לא יודע עם מי התעסקת!', 'נו, בוא!', 'יא חצוף!'],
     ['עצור! משטרה!', 'ידיים למעלה!', 'לא לזוז!', 'על הרצפה!'],
+    // police tactics (sim/copai.js CALL): cover, flank, reloading, rush, tyres, man down, I see him
+    ['תפוס מחסה!', 'אני מאגף!', 'מחליף מחסנית!', 'קדימה, עכשיו!', 'תירו בגלגלים!', 'שוטר נפגע!', 'אני רואה אותו!'],
   ];
   const shoutMats = SHOUTS.map((list) => list.map((t) => {
     const cv = document.createElement('canvas');
@@ -58,9 +63,12 @@ export function createRenderer(canvas, map, opts = {}) {
 
   // ---- fire, smoke, sparks, debris, marks on the ground, blasts (render/effects.js); all the people (render/crowd.js) ----
   const effects = createEffects(scene, map, sharp);
+  // shooting: streaks, flashes, impacts, holes, enemy tells, loose furniture (render/shootfx.js); aim camera (aimcam.js)
+  const shootFx = createShootFx(scene, effects, (id) => pools.veh.get(id), sharp);
+  const aimCam = createAimCam();
   const puff = effects.puff, rnd = effects.rnd;
   const partMats = {};   // (particle colours live in effects.js now)
-  const crowd = createCrowd(scene, sharp);
+  const crowd = createCrowd(scene, sharp, puff, () => gfx.level);   // (puff: smoke from the football fans' flares; the level sets how much detail)
   const israel = createIsrael(scene, map, sharp);   // Israeli extras: bubbles, job markers, beach, signs (render/israel.js)
   const bled = new Set();
   const tracers = [];
@@ -115,6 +123,7 @@ export function createRenderer(canvas, map, opts = {}) {
       u.legL.rotation.x = u.legR.rotation.x = 0; u.armL.rotation.x = u.armR.rotation.x = -1.1;
     } else {
       posePerson(playerMesh, p, now);
+      shootFx.posePlayer(playerMesh, p, now);
       if (p.y > 0.05) { const u = playerMesh.userData; u.legL.rotation.x = -0.9; u.legR.rotation.x = 0.5; u.armL.rotation.x = -2.2; }
     }
     for (const w of ['bat', 'pistol', 'smg', 'rocket', 'shotgun', 'minigun', 'flame']) playerMesh.userData[w].visible = p.weapon === w;
@@ -127,6 +136,15 @@ export function createRenderer(canvas, map, opts = {}) {
       const u = o.userData;
       if (v.dead && !u.charred) { charVehicle(o); u.charred = true; }
       if (u.rider && !v.dead) u.rider.visible = v.driver === 'ai';
+      if (u.rider2 && !v.dead) u.rider2.visible = v.driver === 'ai' && !v.thrown;
+      // far away: just the body (no wheels, glass, plates), fewer draw calls on phones
+      const far = !near(v, 85);
+      if (far !== u.far) {
+        u.far = far;
+        if (u.wheels) for (const w of u.wheels) w.visible = !far;
+        if (u.glass && !u.charred && !(u.dkey || '').includes('g')) u.glass.material = far || u.shape === 'bus' ? GLASS_FAR : GLASS_MAT;
+        if (u.decals) for (const d of u.decals) d.visible = !far;
+      }
       driveFx.vehicle(o, v, now, dt, v === p.inVehicle, near(v, 110));
       if (u.turret && !v.dead) u.turret.rotation.y = (v === p.inVehicle ? world.camYaw : v.driver === 'cop' ? Math.atan2(p.x - v.x, p.z - v.z) : v.yaw) - v.yaw;
       if (u.lightA && !v.dead) {
@@ -252,19 +270,11 @@ export function createRenderer(canvas, map, opts = {}) {
     if (bled.size > 300) bled.clear();
     effects.update(world, dt, now, p.x, p.z);
 
-    // bullet trails
-    for (let i = 0; i < tracers.length; i++) {
-      const s = world.shots[world.shots.length - 1 - i], m = tracers[i];
-      if (!s || now - s.t > 0.07) { m.visible = false; continue; }
-      const len = Math.hypot(s.bx - s.ax, s.bz - s.az);
-      m.visible = true;
-      const ay = s.fromY || 1.3, full = Math.hypot(len, ay - 1.3);
-      m.position.set((s.ax + s.bx) / 2, (ay + 1.3) / 2, (s.az + s.bz) / 2);
-      m.rotation.set(0, 0, 0);
-      m.rotation.y = Math.atan2(s.bx - s.ax, s.bz - s.az);
-      m.rotateX(Math.atan2(ay - 1.3, len));
-      m.scale.set(0.05, 0.05, full);
-    }
+    // bullet streaks, muzzle flashes, impacts, holes, tells, flying furniture (render/shootfx.js)
+    for (const m of tracers) m.visible = false;
+    shootFx.update(world, now, dt, near);
+    // broken (or mended) street furniture: the city redraws that square's furniture layer once
+    if (city.userData.refurnish) for (const ev of world.events) if (ev.type === 'furnbreak' || ev.type === 'furnfix' || ev.type === 'furnglass') city.userData.refurnish(ev.x, ev.z);
 
     // camera behind the player (or their vehicle), pulled in when a building is in the way.
     // In a car it trails on a spring, widens with speed, and shakes on crashes, landings and bumps.
@@ -321,11 +331,17 @@ export function createRenderer(canvas, map, opts = {}) {
       const cy = Math.max(0.35, ty + camDist * sp);
       camera.position.set(cam.x + bx * camDist * cp + rnd(shake * 0.5), cy + rnd(shake * 0.4), cam.z + bz * camDist * cp + rnd(shake * 0.5));
       camera.lookAt(cam.x - bx * 5, ty + 0.4 - Math.tan(pitch - 0.2) * 5, cam.z - bz * 5);
+      // a slight lean into the turn at speed
+      const roll = v && !v.air ? Math.max(-0.045, Math.min(0.045, -(v.yawRate || 0) * spd * 0.0035)) : 0;
+      cam.roll = (cam.roll || 0) + (roll - (cam.roll || 0)) * Math.min(1, frameDt * 4);
+      if (Math.abs(cam.roll) > 1e-4) camera.rotateZ(cam.roll);
     }
+    driveFx.streaks(v, camera.position, frameDt);   // speed lines (render/drive.js)
     // wider view at speed, and more with nitro
     const fov = cam.baseFov + (v ? Math.min(16, Math.max(0, spd - 8) * 0.55) * (mode === 2 ? 0.6 : 1) + (v.boosting ? 6 : 0) + (mode === 2 ? 6 : 0) : 0);
     cam.fov += (fov - cam.fov) * Math.min(1, frameDt * 3);
     if (Math.abs(camera.fov - cam.fov) > 0.05) { camera.fov = cam.fov; camera.updateProjectionMatrix(); }
+    aimCam.apply(camera, world, camYaw, frameDt, cam.fov);   // aiming: over the right shoulder (render/aimcam.js)
     city.userData.cull(p.x, p.z, 300);
     gfx.render(world, frameDt);   // light, sky, night lights, post-processing (render/gfx.js)
   }
@@ -338,5 +354,5 @@ export function createRenderer(canvas, map, opts = {}) {
     camera.updateProjectionMatrix();
   }
   resize();
-  return { draw, resize, gfx, info: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, level: gfx.level }) };
+  return { draw, resize, gfx, aim: aimCam.screen, camera, info: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, level: gfx.level }) };
 }

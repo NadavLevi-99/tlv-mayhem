@@ -19,6 +19,11 @@ export function createProgressUI({ world, input, audio, hud, view, canvas, isTou
   let tr = null, started = false, paused = false, page = 'main', beachStart = false, lifeHold = 0, lastYaw = null, lastPitch = 0;
   const S = prog.settings;
   audio.setVolume?.(S.sfx, S.music);
+  // driving help (Easy / Normal / Pro): kept apart from the save; Easy by default on touch (sim/vehicle.js PRESETS)
+  const HANDLING = ['easy', 'normal', 'pro'];
+  const handlingLabel = { easy: ['Easy', 'קל'], normal: ['Normal', 'רגיל'], pro: ['Pro', 'מקצועי'] };
+  try { const h = store && store.getItem('tlv-handling'); if (HANDLING.includes(h)) input.state.handling = h; } catch { /* private mode */ }
+  const handlingNow = () => input.state.handling || (isTouch ? 'easy' : 'normal');
 
   // only a started game is saved: a page left on the start screen must not overwrite the save
   const save = () => { if (!started) return; prog.money = world.money; writeSave(store, prog); };
@@ -212,7 +217,8 @@ export function createProgressUI({ world, input, audio, hud, view, canvas, isTou
           + `<div class="pm-grid two">${btn('invert', (S.invert ? '✓ ' : '') + t('Invert up/down look', 'הפוך מבט למעלה/למטה'), S.invert ? 'onn' : '')}
           ${btn('mute', audio.muted ? t('🔇 Sound is off', '🔇 הקול כבוי') : t('🔊 Sound is on', '🔊 הקול פועל'))}
           ${gfx ? btn('gfx', '🖥 ' + esc(gfx.textContent)) : ''}
-          ${btn('lang', t('🌐 Language: English', '🌐 שפה: עברית'))}</div>`;
+          ${btn('lang', t('🌐 Language: English', '🌐 שפה: עברית'))}
+          ${btn('handling', t('🚗 Steering help: ', '🚗 עזרה בהיגוי: ') + t(...handlingLabel[handlingNow()]))}</div>`;
       },
       wire: () => {
         const bind = (id, key, fmt) => {
@@ -228,6 +234,10 @@ export function createProgressUI({ world, input, audio, hud, view, canvas, isTou
           else if (a === 'mute') audio.toggleMute();
           else if (a === 'gfx') $('gfx').click();
           else if (a === 'lang') toggleLang(doc);
+          else if (a === 'handling') {
+            input.state.handling = HANDLING[(HANDLING.indexOf(handlingNow()) + 1) % HANDLING.length];
+            try { store && store.setItem('tlv-handling', input.state.handling); } catch { /* private mode */ }
+          }
           writeSave(store, prog);
           show('settings');
         });

@@ -37,15 +37,36 @@ export function createCarSound(ctx, master, noise) {
   const h1 = ctx.createOscillator(), h2 = ctx.createOscillator(), hf = ctx.createBiquadFilter(), hg = ctx.createGain();
   h1.type = h2.type = 'square'; hf.type = 'lowpass'; hf.frequency.value = 2200; hg.gain.value = 0;
   h1.connect(hf); h2.connect(hf); hf.connect(hg).connect(out);
-  for (const n of [osc, sub, lfo, rn, tn, h1, h2]) n.start();
-  let type = '', lastGear = 1, dipT = 0;
+  // wind round the body and road roar from the tyres: both rise with speed (most of the feeling of speed is heard)
+  const wn = ctx.createBufferSource(), wf = ctx.createBiquadFilter(), wg = ctx.createGain();
+  wn.buffer = noise; wn.loop = true; wf.type = 'bandpass'; wf.frequency.value = 600; wf.Q.value = 0.6;
+  wn.connect(wf).connect(wg).connect(out); wg.gain.value = 0;
+  const dn = ctx.createBufferSource(), df = ctx.createBiquadFilter(), dg = ctx.createGain();
+  dn.buffer = noise; dn.loop = true; df.type = 'lowpass'; df.frequency.value = 220; df.Q.value = 0.8;
+  dn.connect(df).connect(dg).connect(out); dg.gain.value = 0;
+  try { wn.playbackRate.value = 0.7; dn.playbackRate.value = 0.5; } catch { /* old browsers */ }
+  for (const n of [osc, sub, lfo, rn, tn, h1, h2, wn, dn]) n.start();
+  let type = '', lastGear = 1, dipT = 0, hornStart = null;
 
   // called every frame with the vehicle you are in (or null) and how hard the throttle is pressed
   function update(v, throttle, on) {
     const t = ctx.currentTime;
-    const live = on && v && !v.dead && v.type !== 'bicycle';
+    const live = on && v && !v.dead;
     out.gain.setTargetAtTime(live ? 1 : 0, t, 0.08);
     if (!live) { hg.gain.setTargetAtTime(0, t, 0.02); return; }
+    const spd = Math.hypot(v.speed || 0, v.slip || 0), k = Math.min(1, spd / 42);
+    const rough = { road: 0.6, ground: 0.8, pave: 1, prom: 1.3, sand: 0.5 }[v.surf] ?? 0.6;
+    wg.gain.setTargetAtTime(v.air ? k * k * 0.16 : k * k * 0.1, t, 0.1);
+    wf.frequency.setTargetAtTime(450 + k * 1300, t, 0.1);
+    dg.gain.setTargetAtTime(v.air ? 0 : Math.min(1, spd / 30) * 0.07 * rough, t, 0.08);
+    df.frequency.setTargetAtTime(140 + k * 380, t, 0.1);
+    if (v.type === 'bicycle') {   // no engine: just the wind, the tyres and the bell
+      eg.gain.setTargetAtTime(0, t, 0.05); depth.gain.setTargetAtTime(0, t, 0.05); rg.gain.setTargetAtTime(0, t, 0.05);
+      tg.gain.setTargetAtTime(0, t, 0.05);
+      h1.frequency.value = 2300; h2.frequency.value = 2900; type = 'bicycle';
+      hg.gain.setTargetAtTime(v.horn && Math.floor(t * 9) % 2 === 0 ? 0.03 : 0, t, 0.008);
+      return;
+    }
     const E = ENG[v.type] || ENG.car;
     if (v.type !== type) {
       type = v.type;
@@ -73,7 +94,16 @@ export function createCarSound(ctx, master, noise) {
     if (v.surf === 'sand' || v.air || v.type === 'scooter' || v.T.tank) sq = 0;
     tg.gain.setTargetAtTime(sq * 0.13, t, 0.05);
     tf.frequency.setTargetAtTime(1500 + sq * 600 + Math.random() * 120, t, 0.05);
-    hg.gain.setTargetAtTime(v.horn ? (v.type === 'bus' || v.T.tank ? 0.09 : 0.06) : 0, t, 0.012);
+    // horn styles: taxis and sheruts toot twice, police yelp, scooters ring, buses blare
+    let hv = v.horn ? (v.type === 'bus' || v.T.tank ? 0.09 : 0.06) : 0;
+    if (v.horn) {
+      const ht = t - (hornStart ?? t);
+      if (v.type === 'taxi' || v.type === 'sherut') hv *= ht % 0.5 < 0.16 || (ht % 0.5 > 0.22 && ht % 0.5 < 0.36) ? 1 : 0;
+      else if (v.type === 'scooter') hv *= Math.floor(ht * 10) % 2 ? 0.5 : 0;
+      if (v.type === 'police') { const f = 700 + 500 * Math.abs(Math.sin(ht * 7)); h1.frequency.setTargetAtTime(f, t, 0.01); h2.frequency.setTargetAtTime(f * 1.01, t, 0.01); }
+      if (hornStart === null) hornStart = t;
+    } else if (hornStart !== null) { hornStart = null; h1.frequency.value = E.horn[0]; h2.frequency.value = E.horn[1]; }
+    hg.gain.setTargetAtTime(hv, t, 0.012);
   }
   return { update };
 }

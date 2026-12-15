@@ -4,7 +4,7 @@ import { resolveCircle, nearestRoad, lineClear, randomRoadPointNear } from './ma
 import { crime, emit } from './score.js';
 import { explode, damagePed, damagePlayer } from './combat.js';
 import { spawnPed, knockPed, PED_CAP } from './ped.js';
-import { SURFACES, surfaceAt, featuresNear, groundHeight, crossedBump, offLimits } from './surface.js';
+import { SURFACES, surfaceAt, featuresNear, groundHeight, crossedBump, offLimits, bikePathNear } from './surface.js';
 import { signalAtPoint, lightFor, axisOf, stopDist, checkRedLight } from './traffic.js';
 import { stepGps } from './gps.js';
 import { stepParking } from './parking.js';
@@ -19,7 +19,7 @@ export const VEHICLE_TYPES = {
   moped: { len: 1.9, wid: 0.8, maxSpeed: 22, accel: 11, hp: 40, mass: 150, turn: 3.3, grip: 20, steer: 9, yawResp: 14, brake: 18 },
   scooter: { len: 1.2, wid: 0.5, maxSpeed: 9, accel: 7, hp: 20, mass: 30, turn: 3.6, grip: 16, steer: 10, yawResp: 15, brake: 14 },
   tank: { len: 7, wid: 3.4, maxSpeed: 13, accel: 5, hp: 1500, mass: 40000, tank: true, turn: 1.4, grip: 30, steer: 4, yawResp: 6, brake: 14 },
-  police: { len: 4.5, wid: 1.9, maxSpeed: 28, accel: 12, hp: 140, mass: 1400, turn: 2.5, grip: 28, steer: 6, yawResp: 10, brake: 24 },
+  police: { len: 4.5, wid: 1.9, maxSpeed: 34, accel: 12, hp: 140, mass: 1400, turn: 2.5, grip: 28, steer: 6, yawResp: 10, brake: 24 },
 };
 export const BURN_TIME = 8;   // seconds a wrecked vehicle burns before it blows up: time to get out
 export const PLAYER_ARMOR = 0.5;   // the car you drive takes this share of the damage
@@ -58,8 +58,25 @@ export function spawnVehicle(world, type, x, z, yaw, driver = null) {
     // engine (player only): gear (-1 = reverse), rpm as a share of the red line; dmg: dents by side (see dent())
     gear: 1, rpm: 0, shiftT: 0, lean: 0, wheelie: 0, dmg: null,
   };
+  // which body: the everyday Israeli fleet (compact sedans most), some mopeds are big motorbikes,
+  // e-scooters often carry two; each gets its own number plate. (render/models.js draws v.shape.)
+  const hv = hash01(v.id * 3.17 + 0.5);
+  if (type === 'car') v.shape = CIVIL[(v.id * 7 + v.color) % CIVIL.length];
+  else if (type === 'police') v.shape = v.id % 3 === 0 ? 'suv' : 'sedan';
+  else if (type === 'taxi') v.shape = 'sedan';
+  else if (type === 'moped' && hv < 0.3) v.shape = 'motorbike';
+  if (type === 'scooter' && driver === 'ai') { v.riders = hv < 0.35 ? 2 : 1; v.pave = hash01(v.id * 1.7) < 0.45; }
+  v.plate = plateNumber(v.id);
   world.vehicles.push(v);
   return v;
+}
+const hash01 = (a) => { const x = Math.sin(a * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+// shapes of the civilian cars, the same pick render/models.js makes
+export const CIVIL = ['sedan', 'sedan', 'sedan', 'suv', 'suv', 'hatch', 'hatch', 'city', 'city', 'van', 'pickup', 'sedan', 'suv'];
+// an Israeli private plate: 8 digits as 123-45-678
+export function plateNumber(id) {
+  const n = String(Math.floor(hash01(id * 9.13 + 4.2) * 9e7) + 1e7);
+  return `${n.slice(0, 3)}-${n.slice(3, 5)}-${n.slice(5)}`;
 }
 
 // circles along the body used for collisions: [offset along the length, radius]
@@ -117,6 +134,22 @@ export function repairVehicle(world, v) {
 function sidePoint(world, v, side = 1) {
   const off = v.T.wid / 2 + 0.9;
   return resolveCircle(world.map, v.x - Math.cos(v.yaw) * off * side * -1, v.z + Math.sin(v.yaw) * off * side * -1, 0.4);
+}
+
+// the riders of a two-wheeler go flying (they get up again unless the blow was a big one)
+export function throwRiders(world, v, from) {
+  if (v.thrown) return;
+  v.thrown = true;
+  const dx = v.x - from.x, dz = v.z - from.z, d = Math.hypot(dx, dz) || 1;
+  const sp = Math.max(3.5, Math.abs(v.speed) + Math.abs(from.speed || 0) * 0.4);
+  for (let i = 0; i < (v.riders || 1); i++) {
+    if (world.peds.length >= PED_CAP) break;
+    const q = spawnPed(world, v.x + (dx / d) * 0.6 * i, v.z + (dz / d) * 0.6 * i);
+    knockPed(world, q, (dx / d) * sp * 0.6 + Math.sin(v.yaw) * v.speed * 0.5, 2.5 + sp * 0.15, (dz / d) * sp * 0.6 + Math.cos(v.yaw) * v.speed * 0.5);
+  }
+  v.driver = null; v.ai = null;
+  v.yawRate += (world.rng() - 0.5) * 6;
+  emit(world, 'scooterfall', v.x, v.z, { id: v.id, riders: v.riders || 1 });
 }
 
 function bail(world, v, cop) {
@@ -204,6 +237,8 @@ function advance(world, a, score) {
     }
   }
   const back = a.i - a.dir;
+  // pedestrian market streets (road.noCars: HaCarmel, Nahalat Binyamin): never turn into them
+  for (let k = options.length - 1; k >= 0; k--) if (options[k].road.noCars && options[k].road !== a.road) options.splice(k, 1);
   let pick;
   if (score) {
     let bs = Infinity;
@@ -217,18 +252,26 @@ function advance(world, a, score) {
   if (pick) { a.road = pick.road; a.i = pick.i; a.dir = pick.dir; }
 }
 
-function driveTo(v, tx, tz, want, dt, turnRate) {
+// Computer drivers steer like people: the turn builds up smoothly (no pivoting on the spot), they slow
+// for the bend ahead, keep the turn within what the tyres hold, and brake firmly but not instantly
+// (hard = an emergency stop).
+function driveTo(v, tx, tz, want, dt, turnRate, hard = false) {
   const ang = angleTo(v.x, v.z, tx, tz);
-  const diff = Math.abs(wrapAngle(ang - v.yaw));
-  if (diff > 0.7) want = Math.min(want, 5);
-  v.yaw = turnTowards(v.yaw, ang, turnRate * dt * clamp(Math.abs(v.speed) / 3, 0.35, 1));
-  v.speed += clamp(want - v.speed, -v.T.accel * 2.5 * dt, v.T.accel * dt);
+  const err = wrapAngle(ang - v.yaw), diff = Math.abs(err);
+  want = Math.min(want, 4 + 18 * Math.max(0, 1 - diff / 0.95));
+  const sp = Math.abs(v.speed);
+  const maxRate = Math.min(turnRate, (hard ? 12 : 9) / Math.max(2.5, sp)) * clamp(sp / 3, 0.35, 1);
+  const need = clamp(err * 2.6, -maxRate, maxRate);
+  v.aiRate = (v.aiRate || 0) + (need - (v.aiRate || 0)) * Math.min(1, 7 * dt);
+  v.yaw = wrapAngle(v.yaw + v.aiRate * dt);
+  const dec = hard ? v.T.brake * 0.8 : Math.min(6.5, v.T.brake * 0.45);
+  v.speed += clamp(want - v.speed, -dec * dt, v.T.accel * 0.7 * dt);
 }
 
 // what is in the way ahead: a vehicle, a person, the player, or null
 function blockedAhead(world, v, ignore) {
   const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
-  const reach = v.T.len / 2 + 4 + Math.abs(v.speed) * 0.5;
+  const reach = v.T.len / 2 + 5 + Math.abs(v.speed) * 1.1;   // room to stop gently
   const check = (x, z, pad) => {
     const dx = x - v.x, dz = z - v.z;
     const ahead = dx * fx + dz * fz;
@@ -283,15 +326,37 @@ function lightAhead(world, v, a) {
   return -1;
 }
 
+// a point 6 m on along the cycle lane under a bike, if the lane runs the way it is heading
+function bikeLaneTarget(map, v) {
+  const n = bikePathNear(map, v.x, v.z, 3);
+  if (!n) return null;
+  const s = n.seg;
+  let dx = s.bx - s.ax, dz = s.bz - s.az;
+  const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
+  let dir = dx * Math.sin(v.yaw) + dz * Math.cos(v.yaw);
+  if (Math.abs(dir) < 0.5) return null;
+  dir = Math.sign(dir);
+  const t = (v.x - s.ax) * dx + (v.z - s.az) * dz;
+  if ((dir > 0 && t > l - 2) || (dir < 0 && t < 2)) return null;   // end of this piece: find the street again
+  const k = clamp(t + dir * 6, 0, l), side = s.r * 0.4 * dir;
+  return [s.ax + dx * k - dz * side, s.az + dz * k + dx * side];
+}
+
 function stepAi(world, v, dt) {
   const a = v.ai || initAi(world, v);
   if (!a) return;
   v.asideT = Math.max(0, (v.asideT || 0) - dt);
   v.passT = Math.max(0, (v.passT || 0) - dt);
   // pull over to the right for a horn; swing out round something parked in the lane
-  const shift = v.asideT > 0 ? 1.7 : v.passT > 0 ? -3.2 : 0;
+  // e-scooters often ride the pavement (Tel Aviv style), weaving a little
+  const paveShift = v.pave && a.road.width < 14 ? a.road.width / 2 + 1.3 - (a.road.width >= 9 ? a.road.width / 4 : 1.3) + Math.sin(world.t * 0.9 + v.id) * 0.4 : 0;
+  const shift = v.asideT > 0 ? 1.7 : v.passT > 0 ? -3.2 : paveShift;
   let [tx, tz] = laneTarget(a, shift);
-  if (Math.hypot(tx - v.x, tz - v.z) < 4.5) advance(world, a);
+  // bikes and e-scooters take the cycle lanes (map.bikePaths) where one runs their way
+  const bike = (v.type === 'scooter' || v.type === 'bicycle') && world.map.bikePaths ? bikeLaneTarget(world.map, v) : null;
+  if (bike) { tx = bike[0]; tz = bike[1]; v.onBike = true; }
+  else if (v.onBike) { v.onBike = false; v.ai = null; return; }   // off the lane: back onto the street network
+  else if (Math.hypot(tx - v.x, tz - v.z) < 4.5) advance(world, a);
   else if (shift) {
     // moving across: aim a few metres ahead on the shifted line, so the car really moves over
     const q = a.road.pts[a.i - a.dir];
@@ -303,11 +368,11 @@ function stepAi(world, v, dt) {
       if (along > 7) { tx -= fx * (along - 7); tz -= fz * (along - 7); }
     }
   }
-  let want = Math.min(v.T.maxSpeed * 0.45, 10);
+  let want = Math.min(v.T.maxSpeed * 0.45, 10), hard = false;
   v.panicT = Math.max(0, v.panicT - dt);
   v.waitLight = false;
   const p = world.player, pv = p.inVehicle;
-  if (v.panicT > 0) want = v.T.maxSpeed * 0.8;
+  if (v.panicT > 0) want = Math.min(v.T.maxSpeed * 0.8, 16);
   else {
     const stop = lightAhead(world, v, a);
     if (stop >= 0) {
@@ -318,18 +383,34 @@ function stepAi(world, v, dt) {
     if (block) {
       const veh = block.T ? block : null;
       v.queued = !!(veh && (veh.waitLight || veh.queued) && veh.driver === 'ai');
-      want = 0;
-      v.stuckT += dt;
+      // follow at a safe gap: match the speed of what is ahead, ease to a stop 2.5 m behind it
+      const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
+      const gap = (block.x - v.x) * fx + (block.z - v.z) * fz - v.T.len / 2 - (veh ? veh.T.len / 2 : 0.4);
+      const lead = veh ? Math.max(0, veh.speed * Math.cos(veh.yaw - v.yaw)) : 0;
+      const room = Math.max(0, gap - 2.5);
+      want = Math.min(want, room < 0.6 ? lead * 0.8 : lead + Math.min(room * 1.5, Math.sqrt(2 * 4 * room)));
+      if (gap < 2.5 + Math.abs(v.speed) * 0.35) { want = 0; hard = true; }
+      // a slow bike or scooter ahead on a wide street: overtake it
+      if (veh && veh.speed > 0.5 && veh.speed < 5 && a.road.width >= 9 && !v.waitLight) {
+        v.slowT = (v.slowT || 0) + dt;
+        if (v.slowT > 1.8) { v.passT = 3; v.passing = veh; v.slowT = 0; }
+      }
+      if (Math.abs(v.speed) < 0.8) v.stuckT += dt;
+      if (!veh && block !== p && (v.type === 'scooter' || v.type === 'bicycle' || v.type === 'moped') && world.t > (v.bellT || 0)) {
+        // someone walking in my way: ring and they hop aside
+        v.bellT = world.t + 1.5; block.hornT = world.t;
+        if (Math.hypot(v.x - p.x, v.z - p.z) < 40) emit(world, 'honk', v.x, v.z, { id: v.id, angry: false, kind: 3, bell: v.type !== 'moped' });
+      }
       if (block === p || block === pv) {
         // you are in the way: lean on the horn
         if (v.stuckT > 0.8) honk(world, v, true);
-      } else if (veh && !v.queued && Math.abs(veh.speed) < 0.5 && v.stuckT > 1.5 && !v.waitLight) {
+      } else if (veh && !v.queued && Math.abs(veh.speed) < 0.5 && v.stuckT > 2.5 && !v.waitLight) {
         // a parked or broken-down car in my lane: go round it
         v.passT = 3.5; v.passing = veh; v.stuckT = 0;
       } else if (v.queued && v.stuckT > 4 && ((v.id * 13 + Math.floor(world.t * 2)) % 23) === 0) honk(world, v);
       if (v.stuckT > 9 && !v.queued) { a.dir = -a.dir; a.i = clamp(a.i + a.dir, 0, a.road.pts.length - 1); v.stuckT = 0; }
     } else {
-      v.queued = false;
+      v.queued = false; v.slowT = 0;
       v.stuckT = Math.max(0, v.stuckT - dt);
       if (v.passT > 0) want = Math.min(want, 6);
     }
@@ -338,14 +419,14 @@ function stepAi(world, v, dt) {
       const dx = pv.x - v.x, dz = pv.z - v.z, fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
       const ahead = dx * fx + dz * fz;
       if (ahead > 0 && ahead < v.T.len / 2 + pv.T.len / 2 + 5 && Math.abs(dx * fz - dz * fx) < 2.5 && (Math.cos(pv.yaw - v.yaw) < 0.8 || Math.abs(pv.speed) < 1)) {
-        want = 0;
+        want = 0; hard = true;
         v.stuckT += 2 * dt;
         if (Math.abs(v.speed) > 4 || v.stuckT > 0.8) honk(world, v, true);
       }
     }
     if (v.asideT > 0) want = Math.min(want, 2.5);
   }
-  driveTo(v, tx, tz, want, dt, 2.6);
+  driveTo(v, tx, tz, want, dt, 2.6, hard);
 }
 
 // the player's horn: cars ahead of you move over to the right and let you by
@@ -375,6 +456,10 @@ function hornHeard(world, v) {
 function stepCop(world, v, dt) {
   const p = world.player, map = world.map, h = world.hunt;
   const known = !h || h.seen;
+  if (Math.abs(v.speed) > 6) hornHeard(world, v);   // the siren: traffic ahead pulls over to the right
+  // the market streets are for people: a police car stops where one begins (checked twice a second)
+  if (world.t >= (v.mktT || 0)) { v.mktT = world.t + 0.5; const n = nearestRoad(map, v.x, v.z); v.inMarket = !!(n && n.road.noCars && n.d < n.road.width / 2 + 1); }
+  if (v.inMarket) { v.speed *= Math.max(0, 1 - 4 * dt); v.stuckT = 0; return; }
   const d = Math.hypot(p.x - v.x, p.z - v.z);
   const fast = v.T.maxSpeed * 0.8;
   let goal;
@@ -418,10 +503,10 @@ function stepCop(world, v, dt) {
         want = Math.max(fast, Math.abs(pv.speed) + 5);
       } else { want = v.T.maxSpeed * 0.95; v.pitSide = 0; }
     }
-    driveTo(v, tx, tz, Math.min(want, v.T.maxSpeed), dt, 3.4);
+    driveTo(v, tx, tz, Math.min(want, v.T.maxSpeed), dt, 3.4, true);
   } else if (!known && gd < 60 && lineClear(map, v.x, v.z, goal.x, goal.z)) {
     if (v.ai) v.ai.direct = true;
-    driveTo(v, goal.x, goal.z, fast * 0.6, dt, 3);
+    driveTo(v, goal.x, goal.z, fast * 0.6, dt, 3, true);
   } else {
     let a = v.ai;
     if (!a || a.direct) a = initAi(world, v, goal);
@@ -435,7 +520,7 @@ function stepCop(world, v, dt) {
         return Math.abs(wrapAngle(angleTo(node[0], node[1], q[0], q[1]) - want));
       });
     }
-    driveTo(v, tx, tz, fast * (known ? 0.85 : 0.65), dt, 3);
+    driveTo(v, tx, tz, fast * (known ? 0.85 : 0.65), dt, 3, true);
   }
   // wedged against something: hop back onto the street
   if (Math.abs(v.speed) < 1.2 && d > 12) {
@@ -450,22 +535,59 @@ function stepCop(world, v, dt) {
 
 export const NITRO_MAX = 3;
 export const BURNOUT_SPEED = 4;   // throttle + brake below this (m/s): wheels spin on the spot
+export const LAT_G = 9.81;        // (sideways grip is in real g; jumps use their own, floatier GRAVITY)
+
+// How each class of vehicle drives when it is yours, tuned by feel with tools/drivefeel.mjs.
+// top: top speed (m/s), acc: pull from a standstill (m/s²), brake (m/s²), mu: tyre grip (g), wb: wheelbase (m),
+// fr: share of the weight on the front wheels, lock: most steering angle (rad), h: weight shift (cg height / wheelbase),
+// inertia: how lazily it rotates (1 = a normal car), power: how much the throttle loosens the back (drifts),
+// bike: two wheels (lean, no handbrake slides), tank: tracks (turns on the spot, never slides), wheel: how quick the steering is (big ones are slow)
+export const HANDLING = {
+  city: { top: 36, acc: 6.2, brake: 12.5, mu: 1.02, wb: 2.4, fr: 0.6, lock: 0.62, h: 0.2, inertia: 0.85, power: 0.25 },
+  hatch: { top: 38, acc: 6.8, brake: 12.5, mu: 1.04, wb: 2.5, fr: 0.6, lock: 0.6, h: 0.2, inertia: 0.9, power: 0.3 },
+  sedan: { top: 40, acc: 7.3, brake: 13, mu: 1.05, wb: 2.7, fr: 0.56, lock: 0.58, h: 0.2, inertia: 1, power: 0.35 },
+  suv: { top: 38, acc: 6.8, brake: 12, mu: 0.98, wb: 2.7, fr: 0.57, lock: 0.56, h: 0.26, inertia: 1.1, power: 0.3 },
+  van: { top: 34, acc: 5.6, brake: 11, mu: 0.92, wb: 3.0, fr: 0.56, lock: 0.56, h: 0.3, inertia: 1.2, power: 0.3 },
+  pickup: { top: 37, acc: 6.4, brake: 11.5, mu: 0.96, wb: 3.1, fr: 0.56, lock: 0.54, h: 0.27, inertia: 1.15, power: 0.45 },
+  taxi: { top: 40, acc: 7.1, brake: 13, mu: 1.05, wb: 2.75, fr: 0.56, lock: 0.58, h: 0.2, inertia: 1, power: 0.35 },
+  police: { top: 46, acc: 8.9, brake: 14, mu: 1.12, wb: 2.8, fr: 0.54, lock: 0.58, h: 0.19, inertia: 1, power: 0.45 },
+  sherut: { top: 33, acc: 5.4, brake: 10.5, mu: 0.88, wb: 3.3, fr: 0.55, lock: 0.56, h: 0.32, inertia: 1.3, power: 0.25, wheel: 0.75 },
+  bus: { top: 23, acc: 3.2, brake: 8.5, mu: 0.8, wb: 5.6, fr: 0.45, lock: 0.62, h: 0.3, inertia: 1.5, power: 0.1, wheel: 0.45 },
+  moped: { top: 27, acc: 7.5, brake: 10, mu: 1.0, wb: 1.3, fr: 0.45, lock: 0.7, h: 0.25, inertia: 0.8, power: 0.15, bike: true },
+  motorbike: { top: 50, acc: 11.5, brake: 12.5, mu: 1.12, wb: 1.45, fr: 0.48, lock: 0.6, h: 0.3, inertia: 0.8, power: 0.2, bike: true },
+  scooter: { top: 9.5, acc: 3.6, brake: 6.5, mu: 0.9, wb: 0.9, fr: 0.5, lock: 0.8, h: 0.3, inertia: 0.8, power: 0, bike: true },
+  bicycle: { top: 11.5, acc: 3.4, brake: 7, mu: 0.95, wb: 1.1, fr: 0.5, lock: 0.8, h: 0.3, inertia: 0.8, power: 0, bike: true },
+  tank: { top: 15, acc: 3.2, brake: 9, mu: 1.3, wb: 4, fr: 0.5, lock: 0.6, h: 0.2, inertia: 2, power: 0, tank: true },
+};
+// Steering help. easy: for the touch stick (catches slides for you), normal, pro: all yours.
+// ay: how hard full lock may corner (share of the tyres' grip), cs: automatic counter-steer, yaw: how firmly the car
+// follows the wheel, power: share of the throttle-oversteer, sustain: how much a drift on the throttle keeps sliding
+export const PRESETS = {
+  easy: { ay: 0.97, cs: 0.6, yaw: 6, power: 0.3, sustain: 0.22, digital: 4.2 },
+  normal: { ay: 1.08, cs: 0.32, yaw: 3, power: 0.8, sustain: 0.28, digital: 5 },
+  pro: { ay: 1.45, cs: 0, yaw: 0.8, power: 1.2, sustain: 0.32, digital: 6.5 },
+};
+export const HANDLING_NAMES = ['easy', 'normal', 'pro'];
+export function handlingOf(v) {
+  return HANDLING[v.type === 'car' ? v.shape || 'sedan' : v.type === 'moped' && v.shape === 'motorbike' ? 'motorbike' : v.type] || HANDLING.sedan;
+}
+export const topSpeed = (v) => handlingOf(v).top;
 // top speed of each gear (m/s)
 export function gearTop(v, g) {
   const E = ENGINES[v.type] || ENGINES.car;
-  return v.T.maxSpeed * Math.pow(g / Math.max(1, E.gears), 0.75) * 1.02;
+  return topSpeed(v) * Math.pow(g / Math.max(1, E.gears), 0.75) * 1.02;
 }
 // automatic gearbox: shifts up near the red line (with a short cut in power: the dip you hear), down when slow
 function stepGearbox(v, th, dt) {
-  const E = ENGINES[v.type] || ENGINES.car, sp = Math.abs(v.speed);
+  const E = ENGINES[v.type] || ENGINES.car, sp = Math.abs(v.speed), top = topSpeed(v);
   v.shiftT = Math.max(0, (v.shiftT || 0) - dt);
   let r;
   if (!E.gears) {
     v.gear = v.speed < -0.3 ? -1 : 1;
-    r = 0.12 + Math.min(1, sp / v.T.maxSpeed) * 0.72 + Math.max(0, th) * 0.14;
+    r = 0.12 + Math.min(1, sp / top) * 0.72 + Math.max(0, th) * 0.14;
   } else if (v.speed < -0.3) {
     v.gear = -1;
-    r = 0.12 + Math.min(1, sp / (v.T.maxSpeed * 0.35)) * 0.78;
+    r = 0.12 + Math.min(1, sp / (top * 0.25)) * 0.78;
   } else {
     if (v.gear < 1) v.gear = 1;
     if (sp / gearTop(v, v.gear) > 0.94 && v.gear < E.gears && v.shiftT <= 0 && th > 0.05) { v.gear++; v.shiftT = E.shift; }
@@ -479,86 +601,157 @@ function stepGearbox(v, th, dt) {
   v.rpm += (Math.min(1, r) - v.rpm) * Math.min(1, 14 * dt);
 }
 
-// The car you drive: its velocity is kept apart from where it points, so the tyres can lose
-// their grip and the car slides, drifts and spins.
+// The stick or keys, turned into a steering wheel position (-1..1, + = right).
+// Stick: a dead zone, a gentle centre for fine corrections, a light filter against finger shake.
+// Keys: the wheel winds on at a speed that is quick when slow and calmer when fast, and springs back quicker.
+export const STICK_DEAD = 0.1;
+export function shapeSteer(v, input, dt, P, k = 1) {
+  let x = clamp(input.moveX || 0, -1, 1);
+  const sp = Math.abs(v.speed);
+  if (input.analog) {
+    const m = Math.max(0, Math.abs(x) - STICK_DEAD) / (1 - STICK_DEAD);
+    x = Math.sign(x) * m * (0.45 + 0.55 * m * m);
+    v.steer += (x - v.steer) * Math.min(1, 16 * k * dt);
+  } else {
+    const back = x === 0 || x * v.steer < 0;
+    const rate = (back ? 8 : P.digital / (1 + sp / 30)) * k;
+    v.steer += clamp(x - v.steer, -rate * dt, rate * dt);
+  }
+  return v.steer;
+}
+const pac = (a) => Math.sin(1.25 * Math.atan(25 * a));   // tyre: grip builds over ~7°, then holds ~95% in a full slide
+
+// The car you drive: a two-axle ("bicycle") model with real tyre grip, weight shift and yaw inertia,
+// plus arcade help: speed-sensitive steering lock, counter-steer and yaw damping set by the handling preset.
+// Its velocity is kept apart from where it points, so the tyres can lose their grip and the car slides, drifts and spins.
 function stepPlayerDriving(world, v, input, dt) {
-  const T = v.T, th = clamp(input.moveZ || 0, -1, 1), st = clamp(input.moveX || 0, -1, 1);
+  const T = v.T, H = handlingOf(v), P = PRESETS[input.handling] || PRESETS.normal;
+  const th = clamp(input.moveZ || 0, -1, 1);
   const S = SURFACES[T.tank ? 'road' : v.surf] || SURFACES.road;
   const flying = v.air && v.y > 0.3;
-  const twoWheels = v.type === 'moped' || v.type === 'scooter';
-  v.steer += clamp(st - v.steer, -T.steer * dt, T.steer * dt);
+  const twoWheels = !!H.bike;
+  const steer = shapeSteer(v, input, dt, P, H.wheel || 1);
   const s0 = v.speed;
   const sp0 = Math.abs(v.speed);
+  const top = (v.boosting ? H.top * 1.3 : H.top) * S.top * (twoWheels && v.surf === 'bike' ? 1.12 : 1) * (1 + 0.07 * (v.draft || 0));   // cycle lanes roll fast; a slipstream pulls
   // burnout: throttle and brake together at a standstill spins the back wheels; steer to do donuts.
   // Let go of the brake and it launches.
-  const burn = !!input.brake && th > 0.3 && sp0 < BURNOUT_SPEED && !flying && !T.tank && v.type !== 'bus' && v.type !== 'scooter';
+  const burn = !!input.brake && th > 0.3 && sp0 < BURNOUT_SPEED && !flying && !T.tank && v.type !== 'bus' && !twoWheels;
   if (burn) {
     v.burnoutT = (v.burnoutT || 0) + dt;
     v.speed += (Math.min(1.2, v.speed + 0.3) - v.speed) * Math.min(1, 3 * dt);
   } else if (v.burnout && th > 0.3 && (v.burnoutT || 0) > 0.5 && !input.brake) {
-    v.speed += T.accel * 0.6;   // the launch
+    v.speed += H.acc * 0.75;   // the launch
     v.burnoutT = 0;
   } else v.burnoutT = 0;
   v.burnout = burn;
-  if (!flying && !burn) {
-    const cut = v.shiftT > 0 ? 0.45 : 1;
-    if (th > 0.05) v.speed += (v.speed < 0 ? T.brake : T.accel * S.accel * cut) * th * dt;
-    else if (th < -0.05) v.speed += (v.speed > 0.5 ? T.brake : T.accel * 0.6) * th * dt;
-    else v.speed *= Math.max(0, 1 - 0.6 * dt);
-    if (S.drag && Math.abs(v.speed) > 0.5) v.speed -= Math.sign(v.speed) * S.drag * dt;
-  }
   // nitro: a few seconds of extra push and top speed, slowly filling up again
   v.nitro = v.nitro ?? NITRO_MAX;
   v.boosting = !!input.boost && v.nitro > 0 && th >= 0 && !T.tank;
-  if (v.boosting) { if (!flying) v.speed += T.accel * 2.2 * dt; v.nitro = Math.max(0, v.nitro - dt); }
+  if (v.boosting) v.nitro = Math.max(0, v.nitro - dt);
   else v.nitro = Math.min(NITRO_MAX, v.nitro + 0.2 * dt);
-  const top = (v.boosting ? T.maxSpeed * 1.45 : T.maxSpeed) * S.top;
-  v.speed = Math.max(-T.maxSpeed * 0.35, v.speed);
-  if (v.speed > top) v.speed = Math.max(top, Math.min(v.speed, s0 - (S.top < 1 ? 14 : 8) * dt));   // ease back down
-  // handbrake: slows and lets the back step out, for drifting round corners
-  const sp = Math.abs(v.speed);
-  const hand = !!input.brake && sp > 4 && !flying && !burn;
-  if (hand) v.speed *= Math.max(0, 1 - 0.9 * dt);
+  const hand = !!input.brake && sp0 > 4 && !flying && !burn;
   v.spinT = Math.max(0, (v.spinT || 0) - dt);
-  stepGearbox(v, th, dt);
-
-  // turning: the wheel sets how fast the body wants to turn; less lock at speed
-  let rate = (T.turn * clamp(sp / 4, 0, 1)) / (1 + sp / 28);
-  if (T.tank) rate = Math.max(rate, 0.8);   // tracks turn on the spot
+  // a drift you started (handbrake) stays "on" while you keep it sliding on the throttle: less help fights it
+  v.driftT = Math.max(0, (v.driftT || 0) - dt);
+  if (hand && !twoWheels) v.driftT = 1.2;
+  else if (v.driftT > 0 && th > 0.3 && Math.abs(v.slip) > 0.12 * Math.abs(v.speed)) v.driftT = Math.max(v.driftT, 0.5);   // kept alive on the throttle
   // backwards on the handbrake the nose swings right round: a J-turn (it keeps swinging until it faces the other way)
   if (hand && v.speed < -3) v.jturnT = 0.9;
   v.jturnT = Math.max(0, (v.jturnT || 0) - dt);
   const jturn = v.jturnT > 0 && input.brake && Math.hypot(v.speed, v.slip) > 2;
-  if (jturn) rate = T.turn * 1.7;
-  else if (hand) rate *= 1.8;
-  let target = -v.steer * rate * (v.speed >= -0.1 && !jturn ? 1 : -1);
-  if (burn) target = -v.steer * 2.4;   // donuts round the front wheels
-  if (!flying) v.yawRate += (target - v.yawRate) * Math.min(1, T.yawResp * (v.spinT > 0 ? 0.12 : 1) * dt);
-  const d = v.yawRate * dt;
-  v.yaw = wrapAngle(v.yaw + d);
-  // the velocity keeps its direction in the world, so turning the body turns it sideways...
-  if (d !== 0) {
-    const c = Math.cos(d), s = Math.sin(d);
-    const f = v.speed * c - v.slip * s;
-    v.slip = v.slip * c + v.speed * s;
-    v.speed = f;
+  stepGearbox(v, th, dt);
+  const cut = v.shiftT > 0 ? 0.45 : 1;
+
+  if (flying) {
+    // in the air: no grip, the wheels spin freely; the body keeps its spin
+  } else if (burn || jturn || T.tank) {
+    // the special cases stay simple: donuts round the front wheels, the J-turn swing, tracks that pivot on the spot
+    let target;
+    if (burn) target = -steer * 2.4;
+    else if (jturn) target = T.turn * 1.7 * (steer >= 0 ? 1 : -1);
+    else target = -steer * Math.max(0.8, H.lock * Math.abs(v.speed) / H.wb / (1 + Math.abs(v.speed) / 10)) * (v.speed >= -0.1 ? 1 : -1);
+    v.yawRate += (target - v.yawRate) * Math.min(1, (jturn ? 9 : T.yawResp) * dt);
+    if (T.tank && !burn && !jturn) {
+      if (th > 0.05) v.speed += (v.speed < 0 ? H.brake : H.acc * Math.max(0, 1 - (v.speed / top) ** 2)) * th * dt;
+      else if (th < -0.05) v.speed += (v.speed > 0.5 ? H.brake : H.acc * 0.6) * th * dt;
+      else v.speed -= Math.sign(v.speed) * Math.min(Math.abs(v.speed), 3 * dt);
+    }
+    rotate(v, v.yawRate * dt);
+    if (burn && Math.abs(steer) > 0.2) v.slip += steer * 3 * dt;   // the tail swings out
+    const g = (jturn ? 0.12 : burn ? 0.4 : 3) * T.grip, l = Math.abs(v.slip);
+    if (l > 0) v.slip -= Math.sign(v.slip) * Math.min(l, (g + l * 3) * dt);
+  } else {
+    const n = Math.max(1, Math.ceil(dt / 0.005)), h = dt / n;
+    const L = H.wb, b = L * H.fr, a = L - b;   // centre of mass to the front and to the back axle
+    const mu = H.mu * S.grip * (v.spinT > 0 ? 0.45 : 1);
+    v.offWheelT = Math.abs(steer) < 0.15 && !hand ? (v.offWheelT || 0) + dt : 0;
+    const drift = v.driftT > 0 && v.offWheelT < 0.2;   // let go of the wheel and the help straightens you out
+    for (let k = 0; k < n; k++) {
+      const vx = v.speed, vy = v.slip, r = v.yawRate, spd = Math.abs(vx), all = Math.hypot(vx, vy);
+      const beta = Math.atan2(vy, Math.max(1, spd));   // + = sliding to the right of the nose
+      // steering: the lock shrinks with speed so full stick corners at the grip limit (no snap spins), but
+      // turning into a slide (counter-steer) may always go as far as the slide needs
+      const limit = (L * mu * LAT_G * P.ay) / Math.max(1, spd * spd) + 0.05;
+      let lock = Math.min(H.lock, hand || drift ? Math.max(limit, H.lock * 0.55) : limit);
+      if (steer * beta > 0) lock = Math.max(lock, Math.min(H.lock, Math.abs(beta) + 0.1));
+      let delta = steer * lock;
+      if (spd > 3) delta += clamp(P.cs * (drift ? 0.45 : 1) * beta, -0.35, 0.35);   // the counter-steer help
+      // driving force along the body
+      let ax = 0;
+      const fwd = vx > 0.5 ? 1 : vx < -0.5 ? -1 : 0;
+      if (th > 0.05) {
+        if (fwd < 0) ax = H.brake * th;
+        else {
+          const u = Math.max(0, vx) / top;
+          ax = H.acc * S.accel * cut * th * Math.max(0, 1 - Math.pow(u, 1.6));
+          if (v.boosting) ax += H.acc * 0.9 * Math.max(0, 1 - u * u);
+          ax += (v.draft || 0) * 1.4 * th;
+        }
+      } else if (th < -0.05) {
+        if (fwd > 0) ax = -H.brake * -th;
+        else ax = vx > -Math.min(top * 0.3, 9) ? H.acc * 0.6 * th : 0;
+      } else ax = -Math.sign(vx) * Math.min(Math.abs(vx) / h, 0.9 + 0.0012 * vx * vx + 1.1);   // rolling, air and the engine holding back
+      if (S.drag && Math.abs(vx) > 0.5) ax -= Math.sign(vx) * S.drag;
+      if (hand) ax -= Math.sign(vx) * 2.2;
+      if (vx > top) ax = Math.min(ax, -(S.top < 1 ? 14 : 6));   // ease back down to the top speed
+      // weight moves forward under the brakes, back when accelerating
+      const wf = clamp(H.fr - (H.h * ax) / LAT_G, 0.2, 0.8), wr = 1 - wf;
+      let muF = mu, muR = mu;
+      if (fwd > 0 && ax < -2) muF *= Math.sqrt(Math.max(0.35, 1 - Math.pow(Math.min(1, -ax / (mu * LAT_G)) * 0.75, 2)));
+      if (th > 0.05 && fwd >= 0) muR *= 1 - H.power * P.power * th * 0.35 * Math.max(0, 1 - spd / top);
+      if (drift && Math.abs(beta) > 0.08 && th > 0.3) muR *= 1 - P.sustain;
+      if (hand && !twoWheels) muR *= 0.3 + 0.5 * Math.max(0, 1 - H.inertia * H.wb / 2.7);
+      if (spd + Math.abs(vy) < 1.5) {
+        // crawling: the wheels just roll where they point
+        v.yawRate = (-vx * Math.tan(delta)) / L;
+        v.slip *= Math.max(0, 1 - 10 * h);
+      } else {
+        // the tyres: front (steered) and back, each pushing against its own sideways slide
+        const cd = Math.cos(delta), sd = Math.sin(delta), vfy = vy - r * a;
+        const vlon = vx * cd + vfy * sd, vlat = -vx * sd + vfy * cd;
+        const Ff = -muF * wf * LAT_G * pac(Math.atan2(vlat, Math.abs(vlon) + 0.5));
+        const Fr = -muR * wr * LAT_G * pac(Math.atan2(vy + r * b, Math.abs(vx) + 0.5));
+        const ay = Ff * cd + Fr;
+        let yawAcc = (-a * Ff * cd + b * Fr) / (H.inertia * a * b);
+        // yaw help: draws the turn towards what the wheel asks for (grip-limited), less while you hold a drift
+        const ask = clamp((-vx * Math.tan(delta)) / L, -(mu * LAT_G * 1.1) / Math.max(2, all), (mu * LAT_G * 1.1) / Math.max(2, all));
+        yawAcc += (ask - r) * P.yaw * (drift || hand ? 0.12 : 1) * Math.min(1, all / 6);
+        if (hand && !twoWheels) yawAcc -= steer * 1.4 * Math.min(1, spd / 10);   // the handbrake flick swings the tail
+        v.slip += ay * h;
+        v.yawRate += yawAcc * h;
+        ax -= Ff * sd;
+        // under 5 m/s blend into simple rolling so parking and three-point turns stay tidy
+        const w = clamp((all - 1.5) / 3.5, 0, 1);
+        if (w < 1) { v.yawRate = v.yawRate * w + ((-vx * Math.tan(delta)) / L) * (1 - w); v.slip *= 1 - (1 - w) * Math.min(1, 8 * h); }
+      }
+      const nvx = v.speed + ax * h;
+      v.speed = fwd !== 0 && Math.sign(nvx) !== fwd && th >= -0.05 && th <= 0.05 ? 0 : nvx;
+      if (fwd > 0 && th < -0.05 && nvx < 0) v.speed = 0;   // the brake stops you; press again (held) to reverse
+      rotate(v, v.yawRate * h);
+    }
   }
-  if (burn && Math.abs(v.steer) > 0.2) v.slip += v.steer * 3 * dt;   // the tail swings out
-  // ...until the tyres pull it straight again. They hold less on the handbrake, on sand and after a hit
-  let grip = T.grip * S.grip;
-  if (jturn) grip *= 0.12;
-  else if (hand) grip *= 0.22;
-  // steering into a slide (counter-steer) catches it sooner: drifts are easier to hold and to end
-  else if (Math.abs(v.slip) > 2 && v.steer * v.slip > 0.3) grip *= 1.5;
-  if (burn) grip *= 0.4;
-  if (v.spinT > 0) grip *= 0.3;
-  if (flying) grip = 0;
-  const l = Math.abs(v.slip);
-  if (l > 0) {
-    const lost = Math.min(l, (grip + (flying ? 0 : l * 3)) * dt);
-    v.slip -= Math.sign(v.slip) * lost;
-    if (Math.abs(v.speed) > 1) v.speed += Math.sign(v.speed) * lost * 0.3;   // some of the slide carries on forward
-  }
+  const sp = Math.abs(v.speed);
   v.drifting = !flying && Math.abs(v.slip) > 2.2 && sp > 5;
   if ((v.drifting || burn) && world.t >= (v.skidT || 0)) { v.skidT = world.t + 0.12; emit(world, 'skid', v.x, v.z); }
   // two wheels lean into the turn, and stand up on the back wheel with nitro
@@ -568,13 +761,81 @@ function stepPlayerDriving(world, v, input, dt) {
     const up = v.type === 'moped' && v.boosting && !flying && sp > 3 ? 0.38 : 0;
     v.wheelie += (up - v.wheelie) * Math.min(1, (up > v.wheelie ? 3 : 6) * dt);
   }
+  stepJoys(world, v, dt, s0);
   // the horn
   v.horn = !!input.horn;
   if (v.horn) {
-    if (!v.hornWas) emit(world, 'horn', v.x, v.z);
+    if (!v.hornWas) emit(world, 'horn', v.x, v.z, { style: hornStyle(v) });
     hornHeard(world, v);
   }
   v.hornWas = v.horn;
+}
+// turn the body by d (rad) while the velocity keeps its direction in the world: the turn shows up as sideways slide
+function rotate(v, d) {
+  v.yaw = wrapAngle(v.yaw + d);
+  if (d !== 0) {
+    const c = Math.cos(d), s = Math.sin(d);
+    const f = v.speed * c - v.slip * s;
+    v.slip = v.slip * c + v.speed * s;
+    v.speed = f;
+  }
+}
+
+// ---- small joys: drift and air-time counters, near misses, slipstream ----
+// They pay a few chaos points (with the combo) and send events the dash shows as pop-up text.
+export const NEAR_MISS_GAP = 0.9;   // metres of clear air between the bodies for a close call
+function stepJoys(world, v, dt) {
+  const sp = Math.hypot(v.speed, v.slip || 0);
+  // air time
+  if (v.air && v.y > 0.3) v.airT = (v.airT || 0) + dt;
+  else if (v.airT) {
+    if (v.airT > 0.7) { const pts = Math.round(v.airT * 5); crime(world, 0, pts); emit(world, 'airtime', v.x, v.z, { secs: v.airT, pts }); }
+    v.airT = 0;
+  }
+  // a drift held for a while
+  if (v.drifting && sp > 7) { v.driftRun = (v.driftRun || 0) + dt; v.driftGap = 0; }
+  else if (v.driftRun) {
+    v.driftGap = (v.driftGap || 0) + dt;
+    if (v.driftGap > 0.45) {
+      if (v.driftRun > 1) { const pts = Math.round(v.driftRun * 4); crime(world, 0, pts); emit(world, 'driftdone', v.x, v.z, { secs: v.driftRun, pts }); }
+      v.driftRun = 0;
+    }
+  }
+  const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
+  let draft = false;
+  const clean = world.t - (v.touchT ?? -9) > 0.8;
+  for (const o of world.vehicles) {
+    if (o === v || o.dead) continue;
+    const dx = o.x - v.x, dz = o.z - v.z;
+    if (Math.abs(dx) > 24 || Math.abs(dz) > 24) continue;
+    const along = dx * fx + dz * fz, across = dx * fz - dz * fx;
+    const ofx = Math.sin(o.yaw), ofz = Math.cos(o.yaw);
+    // a fast car just ahead, going my way: tuck in behind it
+    if (along > 3 && along < 20 && Math.abs(across) < 1.6 && o.speed > 12 && ofx * fx + ofz * fz > 0.9 && sp > 14) draft = true;
+    // passing close beside it without touching
+    if (sp > 13 && Math.abs(along) < (v.T.len + o.T.len) / 2 && world.t > (o.nearT || 0) && clean && world.t - (o.touchT ?? -9) > 0.8) {
+      const gap = Math.abs(across) - (v.T.wid + o.T.wid) / 2;
+      const rel = Math.hypot(fx * v.speed - ofx * o.speed, fz * v.speed - ofz * o.speed);
+      if (gap > 0 && gap < NEAR_MISS_GAP && rel > 8) {
+        o.nearT = world.t + 4;
+        const pts = 3 + Math.round(rel / 6);
+        crime(world, 0, pts);
+        world.stats.nearMiss = (world.stats.nearMiss || 0) + 1;
+        emit(world, 'nearmiss', o.x, o.z, { pts, id: o.id, gap });
+        if (o.driver === 'ai') {
+          honk(world, o, true);
+          emit(world, 'shout', o.x, o.z, { id: 'v' + o.id, kind: 1, line: (o.id + Math.floor(world.t)) % 6 });
+        }
+      }
+    }
+  }
+  const was = v.draft || 0;
+  v.draft = clamp(was + (draft ? dt : -dt * 2), 0, 1);
+  if (v.draft >= 1 && was < 1) emit(world, 'slipstream', v.x, v.z);
+}
+// what the horn sounds like (carsound.js plays it)
+export function hornStyle(v) {
+  return { taxi: 'double', police: 'yelp', sherut: 'double', bus: 'air', moped: 'meep', scooter: 'bell', bicycle: 'bell', tank: 'deep' }[v.type] || 'beep';
 }
 
 // up and down: ramps, bumps, kerbs, landings, flips. x0/z0 = where the vehicle was before this step
@@ -710,11 +971,19 @@ export function stepVehicles(world, input, dt) {
       if (nl > 1e-6) {
         const nx = nxs / nl, nz = nzs / nl, vn = wx * nx + wz * nz;
         impact = Math.max(0, -vn);
-        if (vn < 0) { wx -= 1.3 * vn * nx; wz -= 1.3 * vn * nz; }
+        // the speed into the wall is lost (a little bounce); along the wall the car scrapes on, losing only
+        // what the friction of that blow takes: a glancing hit slides along instead of stopping dead
+        if (vn < 0) { wx -= 1.25 * vn * nx; wz -= 1.25 * vn * nz; }
+        const tx = wx - (wx * nx + wz * nz) * nx, tz = wz - (wx * nx + wz * nz) * nz, tl = Math.hypot(tx, tz);
+        if (tl > 1e-6) { const keep = Math.max(0, tl - 0.35 * impact - 0.25) / tl * 0.995; wx -= tx * (1 - keep); wz -= tz * (1 - keep); }
         const scrape = Math.hypot(wx, wz);
-        wx *= 0.9; wz *= 0.9;
         if (v.driver === 'player' && scrape > 5 && world.t >= (v.scrapeT || 0)) { v.scrapeT = world.t + 0.08; emit(world, 'scrape', hx, hz); }
         v.speed = wx * sx + wz * cz; v.slip = -wx * cz + wz * sx;
+        // a corner that hits turns the car: the nose swings away from the wall (squares it up for a scrape)
+        if (impact > 1.5 && !v.T.tank) {
+          const ox = hx - v.x, oz = hz - v.z, k = impact / (v.T.len * v.T.len / 12 + 0.3);
+          v.yawRate = clamp((v.yawRate || 0) + (oz * nx - ox * nz) * k * 0.35, -4, 4);
+        }
       } else { impact = Math.abs(v.speed); v.speed *= -0.3; }
       if (impact > WALL_SAFE && !v.T.tank && world.t >= (v.wallT || 0)) {
         // cars are tough: a wall at city speed only dents, a real smash does harm
@@ -741,8 +1010,9 @@ export function stepVehicles(world, input, dt) {
       const was = v.surf, now = surfaceAt(map, v.x, v.z);
       v.surf = now;
       const sp = Math.abs(v.speed);
-      if (was && was !== now && !v.air && sp > 3 && (was === 'road') !== (now === 'road') && (was === 'pave' || now === 'pave')) {
-        v.vy = Math.max(v.vy, 1 + sp * 0.05);
+      const low = (q) => q === 'road' || q === 'bike';   // cycle lanes sit at road level
+      if (was && was !== now && !v.air && sp > 3 && low(was) !== low(now) && (was === 'pave' || now === 'pave')) {
+        v.vy = Math.max(v.vy, Math.min(1.4, 0.9 + sp * 0.02));   // a jolt, never a launch
         v.spv += now === 'road' ? -0.8 : 0.8; v.srv += (v.steer >= 0 ? 1 : -1) * 0.6; v.syv -= sp * 0.06;
         emit(world, 'curb', v.x, v.z, { speed: sp });
       }
@@ -862,6 +1132,8 @@ function collidePairs(world) {
         victim.spinT = Math.max(victim.spinT || 0, 0.6);
       };
       pit(a, b); pit(b, a);
+      // scooter chaos: a knock off an e-scooter, moped or bike throws its riders off
+      for (const [r, o] of [[a, b], [b, a]]) if (rel > 3 && r.driver === 'ai' && (r.type === 'scooter' || r.type === 'moped' || r.type === 'bicycle')) throwRiders(world, r, o);
       if (rel <= (a.T.tank || b.T.tank ? 2 : BUMP_SAFE)) continue;
       const byPlayer = playerSpeed > 3;
       let counted = false;

@@ -7,6 +7,7 @@ import { CAPS } from './spawn.js';
 import { damagePlayer } from './combat.js';
 import { angleTo } from './geom.js';
 import { offLimits } from './surface.js';
+import { copCarShot } from './copai.js';
 
 export const QUIET_TIME = 10;   // below one star: seconds without crime before heat starts to drop
 export const HEAT_DECAY = 6;    // heat points per second after that
@@ -121,14 +122,9 @@ export function stepHeat(world, dt) {
       continue;
     }
     // from level 3 they shoot out of the car
-    if (level >= 3 && !v.T.tank && d < 30 && world.t >= v.shootT && lineClear(map, v.x, v.z, p.x, p.z)) {
-      v.shootT = world.t + 1.2;
-      world.shots.push({ ax: v.x, az: v.z, bx: p.x, bz: p.z, t: world.t });
-      emit(world, 'copshot', v.x, v.z);
-      if (world.rng() < 0.4) {
-        if (p.inVehicle) damageVehicle(world, p.inVehicle, 8, false); else damagePlayer(world, 7);
-      }
-    }
+    // from level 3 they shoot out of the car: a tell first, then the shot; at 4 stars they go for your tyres (copai.js)
+    if (level >= 3 && !v.T.tank && d < 30 && world.t >= v.shootT && lineClear(map, v.x, v.z, p.x, p.z)) copCarShot(world, v, level);
+    else if (v.tellT && (d >= 30 || !lineClear(map, v.x, v.z, p.x, p.z))) v.tellT = null;
   }
 
   if (p.dead || level === 0) return;
@@ -138,7 +134,7 @@ export function stepHeat(world, dt) {
   if (level >= 5 && !armyTank && world.tankT <= 0 && policeTotal < MAX_POLICE_CARS && makeRoom(world)) {
     world.tankT = 25;
     const n = randomRoadPointNear(map, p.x, p.z, 80, 120, world.rng);
-    if (n) { spawnVehicle(world, 'tank', n.x, n.z, angleTo(n.x, n.z, p.x, p.z), 'cop'); policeTotal++; }
+    if (n && !(n.road && n.road.noCars)) { spawnVehicle(world, 'tank', n.x, n.z, angleTo(n.x, n.z, p.x, p.z), 'cop'); policeTotal++; }
   }
   if (armyTank && world.t >= armyTank.shootT) {
     const d = Math.hypot(armyTank.x - p.x, armyTank.z - p.z);
@@ -156,7 +152,7 @@ export function stepHeat(world, dt) {
     // backup heads for where you are thought to be
     const h = world.hunt, cx = h && h.searching ? h.x : p.x, cz = h && h.searching ? h.z : p.z;
     const n = randomRoadPointNear(map, cx, cz, 70, 120, world.rng);
-    if (n && (!h || !h.searching || Math.hypot(n.x - p.x, n.z - p.z) > 45)) {
+    if (n && !(n.road && n.road.noCars) && (!h || !h.searching || Math.hypot(n.x - p.x, n.z - p.z) > 45)) {
       const v = spawnVehicle(world, 'police', n.x, n.z, angleTo(n.x, n.z, cx, cz), 'cop');
       v.speed = 8;
       emit(world, 'siren', n.x, n.z);
@@ -169,7 +165,7 @@ export function stepHeat(world, dt) {
     world.blockT = 20;
     const yaw = p.inVehicle ? p.inVehicle.yaw : p.yaw;
     const n = nearestRoad(map, p.x + Math.sin(yaw) * 90, p.z + Math.cos(yaw) * 90);
-    if (n && n.d < 12 && Math.hypot(n.x - p.x, n.z - p.z) > 50) {
+    if (n && n.d < 12 && !(n.road && n.road.noCars) && Math.hypot(n.x - p.x, n.z - p.z) > 50) {
       const across = n.dir + Math.PI / 2;
       for (const s of [-2.4, 2.4]) {
         spawnVehicle(world, 'police', n.x + Math.sin(across) * s, n.z + Math.cos(across) * s, across, 'block');

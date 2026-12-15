@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { coastAt, onRoad, buildingAt, shoreAt } from '../sim/map.js';
 import { SHOP_KINDS, STYLE } from '../sim/plan.js';
-import { buildAtlas, atlasMaterial, signBoard } from './citytex.js';
+import { buildAtlas, atlasMaterial, signBoard, shopSignPool, housePlatePool, SHOP_LOOK } from './citytex.js';
 
 const CHUNK = 260, GF = 3.6, FLOOR = 3.2, DETAIL = 70, TALL = 45;
 const C = (hex) => new THREE.Color(hex);
@@ -56,16 +56,20 @@ const TINTS = {
   [STYLE.SIXTIES]: [0xf0ede6, 0xe6e2d8, 0xece4d2, 0xdcdad4, 0xf4efe2, 0xe2ddd0],
   [STYLE.TEMPLER]: [0xffffff, 0xfaf3e4, 0xf4ead4, 0xffffff, 0xf8eedc, 0xf0e4cc],
   [STYLE.HANGAR]: [0xffffff, 0xdde6ee, 0xf2e8d8, 0xe6eef0, 0xf0f0f0, 0xd8e2e8],
+  [STYLE.MODERN]: [0xffffff, 0xf4f4f2, 0xeeeeec, 0xf2efe8, 0xe9ecee, 0xfafafa],
+  [STYLE.ECLECTIC]: [0xffffff, 0xf8eedd, 0xf4e2c4, 0xf0e6d8, 0xfbe9d6, 0xeedcc0],
 };
 const UPPER = {
   [STYLE.BAUHAUS]: [['bauhaus', 6.4], ['bauhaus2', 3.2]], [STYLE.OLD]: [['old', 3.2], ['old2', 3.2]], [STYLE.GLASS]: [['glass', 3.2]],
   [STYLE.HOTEL]: [['hotel', 6.4]], [STYLE.JAFFA]: [['jaffa', 3.2]], [STYLE.PASTEL]: [['pastel', 3.2]], [STYLE.WORN]: [['worn', 3.2]],
   [STYLE.SIXTIES]: [['sixties', 3.2], ['sixties2', 3.2]], [STYLE.TEMPLER]: [['templer', 3.2]], [STYLE.HANGAR]: [['hangar', 6.4]],
+  [STYLE.MODERN]: [['modern', 3.2]], [STYLE.ECLECTIC]: [['eclectic', 3.2], ['old', 3.2]],
 };
 const GROUND = {
   [STYLE.BAUHAUS]: ['entrance', 'entrance', 'shutter'], [STYLE.OLD]: ['entrance', 'shutter'], [STYLE.GLASS]: ['glass'], [STYLE.HOTEL]: ['glass'],
   [STYLE.JAFFA]: ['archshop', 'archshop', 'stonewall'], [STYLE.PASTEL]: ['entrance'], [STYLE.WORN]: ['graffiti0', 'graffiti1', 'graffiti2', 'shutter'],
   [STYLE.SIXTIES]: ['entrance', 'shutter'], [STYLE.TEMPLER]: ['templerdoor'], [STYLE.HANGAR]: ['hangardoor'],
+  [STYLE.MODERN]: ['entrance', 'glass'], [STYLE.ECLECTIC]: ['entrance', 'archshop'],
 };
 const AWN = ['awn0', 'awn1', 'awn2', 'awn3'];
 
@@ -73,6 +77,7 @@ export function buildCity(map) {
   const group = new THREE.Group();
   const { tex: atlasTex, cells } = buildAtlas();
   const signs = signBoard();
+  const shopSigns = shopSignPool(), housePlates = housePlatePool();   // real shop names and house numbers, painted per chunk
   const mats = {
     flat: new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }),
     tex: atlasMaterial(atlasTex),
@@ -81,9 +86,36 @@ export function buildCity(map) {
     glow: new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }),
     det: null, dglow: null,
     sign: new THREE.MeshBasicMaterial({ map: signs.tex, vertexColors: true, side: THREE.DoubleSide }),
+    shopsign: new THREE.MeshBasicMaterial({ map: shopSigns.tex, vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
+    plate: new THREE.MeshBasicMaterial({ map: housePlates.tex, vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
   };
   mats.det = mats.flat; mats.dglow = mats.glow;   // the detail layer: same looks, only drawn near you
-  const TEXTURED = new Set(['tex', 'road', 'sign']);
+  const TEXTURED = new Set(['tex', 'road', 'sign', 'shopsign', 'plate']);
+  // a quad with plain 0..1 texture coordinates inside a slot of a picture (signs, plates)
+  const slotQuad = (batch, a, b, c, d, uv) => { const [u0, v0, du, dv] = uv; batch.quad(a, b, c, d, C(0xffffff), [u0, v0], [u0 + du, v0], [u0 + du, v0 + dv], [u0, v0 + dv], [0, 0, 1, 1]); };
+  // Signs and plates are only asked for while a chunk is built; their pictures are painted (and their meshes made) only
+  // when the chunk is near you, and given back when you leave, so the two sign pictures never run out.
+  //   pool 'shop' | 'plate', key: what is painted, args: for the painter, quads: [[a,b,c,d]...], band: a quad in the board's colour
+  const signReq = (pool, key, args, quads, band) => CUR.req.push({ pool, key, args, quads, band });
+  const POOLS = { shop: shopSigns, plate: housePlates };
+  function makeSigns(reqs) {
+    const bs = { shop: new Batch(true), plate: new Batch(true) }, taken = [];
+    for (const r of reqs) {
+      const pool = POOLS[r.pool], uv = pool.take(r.key, ...r.args);
+      if (!uv) continue;
+      taken.push([r.pool, r.key]);
+      for (const q of r.quads) slotQuad(bs[r.pool], q[0], q[1], q[2], q[3], uv);
+      if (r.band) { const pt = [uv[0] + uv[2] * 0.03, uv[1] + uv[3] * 0.85]; bs[r.pool].quad(r.band[0], r.band[1], r.band[2], r.band[3], C(0xffffff), pt, pt, pt, pt, [0, 0, 1, 1]); }
+    }
+    shopSigns.flush(); housePlates.flush();
+    const meshes = [];
+    for (const [name, b] of Object.entries(bs)) if (b.n) { const m = b.mesh(mats[name === 'shop' ? 'shopsign' : 'plate']); m.name = name; group.add(m); meshes.push(m); }
+    return { meshes, taken };
+  }
+  function freeSigns(sg) {
+    for (const m of sg.meshes) { group.remove(m); m.geometry.dispose(); }
+    for (const [pool, key] of sg.taken) POOLS[pool].give(key);
+  }
   const cell = (name) => cells[name] || cells.concrete;
 
   // ---- chunk bookkeeping: drawing jobs are filed by position and run when the chunk is needed ----
@@ -91,9 +123,13 @@ export function buildCity(map) {
   const job = (x, z, fn) => {
     const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK), k = cx + ',' + cz;
     let ch = chunks.get(k);
-    if (!ch) chunks.set(k, ch = { cx, cz, x: (cx + 0.5) * CHUNK, z: (cz + 0.5) * CHUNK, jobs: [], meshes: null, plates: [] });
+    if (!ch) chunks.set(k, ch = { cx, cz, x: (cx + 0.5) * CHUNK, z: (cz + 0.5) * CHUNK, jobs: [], fjobs: [], meshes: null, plates: [] });
     ch.jobs.push(fn);
+    return ch;
   };
+  // street furniture goes in its own small layer per square, so it can be redrawn when something breaks
+  // (the shooting builder's sim/debris.js sets .broken / .glassBroken on map items; group.userData.refurnish below)
+  const fjob = (x, z, fn) => { const ch = job(x, z, () => {}); ch.jobs.pop(); ch.fjobs.push(fn); };
   let CUR = null;
   const B = (name) => CUR.b[name] || (CUR.b[name] = new Batch(TEXTURED.has(name)));
 
@@ -155,7 +191,7 @@ export function buildCity(map) {
   const coast = [[-M, coastAt(map, 0)], ...map.coast, [map.h + M, coastAt(map, map.h)]];
   for (let i = 1; i < coast.length; i++) {
     const [z0, x0] = coast[i - 1], [z1, x1] = coast[i];
-    const mz = (z0 + z1) / 2, port = shoreAt(map, Math.max(0, Math.min(map.h, mz))) === 'port';
+    const mz = (z0 + z1) / 2, shore = shoreAt(map, Math.max(-900, Math.min(map.h + 900, mz))), port = shore === 'port';
     const band = (a, b, y, color, cl, scale, rel = false) => {
       const pts = [[x0 + a, z0], [x0 + b, z0], [x1 + b, z1], [x1 + a, z1]];
       const P = pts.map((p) => [p[0], y, p[1]]);
@@ -166,7 +202,19 @@ export function buildCity(map) {
       // a harbour: a stone quay straight down to the water, wooden decking along the edge
       band(-1, 6, -0.05, C(0xb9b2a4), cell('plaza'), 6);
       band(6, 40, -0.06, C(0xe2dccf), cell('plaza'), 6);
-      if (map.origin && map.origin.lat - mz / 110574 > 32.09) band(0.5, 14, -0.04, C(0xe0d2c0), cell('wood'), 3, true);
+      // the old port (Namal): the wide wavy wooden deck along the water; the marina: a narrower boardwalk
+      if (map.origin && map.origin.lat - mz / 110574 > 32.0955) band(0.5, 32, -0.04, C(0xffffff), cell('deck'), 5, true);
+      else if (map.origin && map.origin.lat - mz / 110574 > 32.08) band(0.5, 14, -0.04, C(0xe0d2c0), cell('wood'), 3, true);
+    } else if (shore === 'park') {
+      // Charles Clore: a rocky breakwater at the water, then lawns up to the promenade (no sand)
+      band(-2, 7, -0.03, C(0xffffff), cell('rocks'), 6);
+      band(7, 62, -0.05, C(0xffffff), cell('grass'), 7);
+      band(62, 76, -0.04, C(0xffffff), cell('promenade'), 14, true);
+    } else if (shore === 'rocks') {
+      // a rocky shore: boulders at the water, a paved walk above
+      band(-2, 9, -0.03, C(0xffffff), cell('rocks'), 6);
+      band(9, 62, -0.05, C(0xe8e2d6), cell('plaza'), 6);
+      band(62, 76, -0.04, C(0xffffff), cell('promenade'), 14, true);
     } else {
       band(1.5, 3.5, -0.06, C(0xcdb88a), cell('sand'), 7);       // wet sand
       band(3.5, 62, -0.05, C(0xffffff), cell('sand'), 7);
@@ -190,6 +238,13 @@ export function buildCity(map) {
     const outline = pl.kind === 'round' ? discPts([pl.x, pl.z], hw, 24) : [[pl.x - hw, pl.z - hd], [pl.x + hw, pl.z - hd], [pl.x + hw, pl.z + hd], [pl.x - hw, pl.z + hd]];
     ground(base, outline, -0.03, C(0xffffff), cell('plaza'), 8);
     if (pl.kind === 'rabin') ground(base, [[pl.x - 40, pl.z - 2], [pl.x + 10, pl.z - 2], [pl.x + 10, pl.z + 22], [pl.x - 40, pl.z + 22]], -0.01, C(0x5fb3cc), cell('water'), 50);
+  }
+  // flat patches of the key places (sim/places.js): lawns, the sunken garden, ponds, plazas
+  for (const d of map.decor || []) if (d.t === 'ground' && d.pts.length >= 3) ground(base, d.pts, d.water ? -0.02 : -0.06 + (d.y || 0), C(d.color ?? 0xffffff), cell(d.cell || 'plaza'), d.scale || 6);
+  // sports pitches with their markings
+  for (const pt of map.pitches || []) {
+    const sport = pt.sport, col = sport === 'basketball' || sport === 'tennis' || sport === 'multi' ? C(sport === 'tennis' ? 0x3f7fbf : 0xc0603a) : C(0x5aa84a);
+    ground(base, pt.pts, -0.045, col, cell(sport === 'soccer' || sport === 'any' ? 'grass' : 'concrete'), 6);
   }
   const baseMesh = base.mesh(mats.tex);
   baseMesh.frustumCulled = false;
@@ -305,12 +360,12 @@ export function buildCity(map) {
 
   // ======================= buildings =======================
   // towers are drawn once into their own layer that is seen from across the city (below); the rest by square
-  for (const bd of map.buildings) if (!(bd.h >= TALL) || bd.tree) job(bd.x, bd.z, () => drawThing(bd));
+  for (const bd of map.buildings) if (!(bd.h >= TALL) || bd.tree) (bd.stall ? fjob : job)(bd.x, bd.z, () => drawThing(bd));
 
   function drawThing(bd) {
     const fb = B('flat');
     if (bd.tree) return drawTree(fb, bd);
-    if (bd.stall) return drawStall(fb, bd);
+    if (bd.stall) return bd.broken ? null : drawStall(fb, bd);
     if (bd.kiosk) return drawKiosk(bd);
     if (bd.site) return drawSite(bd);
     if (bd.interior || bd.fence) return;   // the kiosk room's walls and dog-park fences: drawn by render/israel.js
@@ -321,6 +376,8 @@ export function buildCity(map) {
       case 'azrieli_square': return drawAzrieli(bd, 'square');
       case 'clock': return drawClockTower(bd);
       case 'rabin': return drawRabinMemorial(bd);
+      case 'stadium': return drawStadium(bd);
+      case 'arena': return drawArena(bd);
       default: return drawBuilding(bd);
     }
   }
@@ -355,6 +412,8 @@ export function buildCity(map) {
     if (lm === 'stpeter') { upper = 'stonewall'; tint = C(0xe8c9a0); }
     if (lm === 'mosque') { upper = 'stonewall'; tint = C(0xf2e2c0); }
     if (bd.worship && !lm) { upper = 'stonewall'; tileW = 3.2; }
+    if (lm === 'heichal') { upper = 'concrete'; tileW = 3.2; tint = C(0xf6f4ee); }
+    if (lm === 'museum') { upper = 'concrete'; tileW = 3.2; tint = C(0xd6d3cc); }
     const low = h < 30 && style !== STYLE.GLASS && style !== STYLE.HOTEL;
 
     // ---- ground floor ----
@@ -362,6 +421,7 @@ export function buildCity(map) {
     const gfCell = cell(lm ? (style === STYLE.GLASS || lm === 'shalom' ? 'glass' : 'concrete') : gfList[Math.floor(seed * gfList.length)]);
     const gTint = tint.clone().multiplyScalar(0.94);
     if (bd.pilotis && !bd.shops) {
+      plate(bd, f * hw, -hd + 0.6, 2.3);
       // on columns: a shaded, set-back ground floor, columns at the corners and along the front
       walls(bd, cell('pilotis'), 3.2, C(0xffffff), 0, GF, { inset: 1.3, floorH: GF });
       for (const [cx, cz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) lbox(fb, bd, cx * hw - 0.2 * cx - 0.2, cx * hw - 0.2 * cx + 0.2, 0, GF, cz * hd - 0.2 * cz - 0.2, cz * hd - 0.2 * cz + 0.2, tint);
@@ -381,8 +441,9 @@ export function buildCity(map) {
           for (let k = 0; k < doors; k++) {
             const zc = -hd + bd.d * (doors === 1 ? 0.3 + seed * 0.4 : (k + 0.5) / 2), o = f * (hw + 0.03);
             tquad(bd, [o, zc - f * 1.6], [o, zc + f * 1.6], 0, GF, C(0xffffff), gfCell, 1, 0, 1);
+            if (k === 0) { plate(bd, f * hw, zc + 1.9 * (zc > 0 ? -1 : 1), 2.25); stairwell(bd, f, hw, zc, h, tint); }
           }
-        } else tquad(bd, A, Z, 0, GF, C(0xffffff), gfCell, n, 0, 1);
+        } else { tquad(bd, A, Z, 0, GF, C(0xffffff), gfCell, n, 0, 1); plate(bd, f * hw, -hd + 0.5, 2.4); }
       }
     }
     // ---- upper floors ----
@@ -416,6 +477,8 @@ export function buildCity(map) {
       }
     }
 
+    // the name of a famous building on its front, like the real lettering
+    if (bd.nameSign) nameBoard(bd, bd.nameSign);
     // ---- roof ----
     const roofKind = bd.roof || 'flat';
     if (roofKind === 'tiles') return tileRoof(bd, h);
@@ -429,6 +492,74 @@ export function buildCity(map) {
     else {
       lbox(fb, bd, -hw * 0.4, hw * 0.4, h, h + 3, -hd * 0.4, hd * 0.4, C(0xb8c0c6));
       if (h > 60) lbox(fb, bd, -0.25, 0.25, h + 3, h + 12, -0.25, 0.25, C(0xdddddd));
+    }
+  }
+
+  function nameBoard(bd, [en, he]) {
+    const f = bd.face || 1, o = f * (bd.w / 2 + 0.12), half = Math.min(bd.d * 0.4, 7), y = Math.min(bd.h - 1.6, GF + 2.2);
+    const A = f === 1 ? half : -half, Z = -A;
+    signReq('shop', en + '|' + he + '|landmark', [en, he, 'landmark', 0.5], [[W(bd, o, y, A), W(bd, o, y, Z), W(bd, o, y + half * 0.42, Z), W(bd, o, y + half * 0.42, A)]]);
+  }
+
+  // Bloomfield on match day: the bowl of four stands full of fans (one end yellow-blue, the other red-white), the pitch,
+  // floodlights on the corners, roofs over the long stands. Solid from outside (it is a building for the game).
+  function drawStadium(bd) {
+    const fb = B('flat'), det = B('det'), hw = bd.w / 2, hd = bd.d / 2, h = bd.h, inset = Math.min(hw, hd) * 0.28;
+    const iw = hw - inset, id = hd - inset;
+    walls(bd, cell('concrete'), 3.2, C(0xd8d4cc), 0, h, {});
+    // the stands: from the top of the outer wall down to the pitch
+    const sides = [[[-hw, -hd], [hw, -hd], [iw, -id], [-iw, -id]], [[hw, -hd], [hw, hd], [iw, id], [iw, -id]], [[hw, hd], [-hw, hd], [-iw, id], [iw, id]], [[-hw, hd], [-hw, -hd], [-iw, -id], [-iw, id]]];
+    const along = bd.d >= bd.w;   // the pitch runs along the longer side: its two ends hold the two sets of fans
+    sides.forEach(([o0, o1, i1, i0], k) => {
+      fb.quad(W(bd, o0[0], h, o0[1]), W(bd, o1[0], h, o1[1]), W(bd, i1[0], 1.5, i1[1]), W(bd, i0[0], 1.5, i0[1]), C(0x9a9a9a));
+      // the crowd: rows of coloured dots on the steps
+      for (let r = 0; r < 9; r++) {
+        const t = (r + 0.5) / 9, y = h - (h - 1.5) * t + 0.15;
+        const a0 = [o0[0] + (i0[0] - o0[0]) * t, o0[1] + (i0[1] - o0[1]) * t], a1 = [o1[0] + (i1[0] - o1[0]) * t, o1[1] + (i1[1] - o1[1]) * t];
+        const len = Math.hypot(a1[0] - a0[0], a1[1] - a0[1]), n = Math.floor(len / 1.1);
+        for (let j = 0; j < n; j++) {
+          const u = (j + 0.5) / n, lx = a0[0] + (a1[0] - a0[0]) * u, lz = a0[1] + (a1[1] - a0[1]) * u;
+          const end = along ? lz : lx, yellow = end < 0, hh = hash(lx * 3 + r, lz);
+          const col = hh < 0.12 ? 0xf2e0c8 : yellow ? (hh < 0.6 ? 0xf2d21d : 0x1e4fb4) : (hh < 0.6 ? 0xd32f2f : 0xffffff);
+          const p = W(bd, lx, y, lz);
+          det.quad([p[0] - 0.35, p[1], p[2]], [p[0] + 0.35, p[1], p[2]], [p[0] + 0.35, p[1] + 0.55, p[2]], [p[0] - 0.35, p[1] + 0.55, p[2]], C(col));
+          det.quad([p[0], p[1], p[2] - 0.35], [p[0], p[1], p[2] + 0.35], [p[0], p[1] + 0.55, p[2] + 0.35], [p[0], p[1] + 0.55, p[2] - 0.35], C(col));
+        }
+      }
+    });
+    // the pitch with stripes and lines
+    const pw = iw - 2, pd = id - 2;
+    for (let k = 0; k < 10; k++) { const z0 = -pd + k * pd / 5, z1 = z0 + pd / 5; lflat(fb, bd, -pw, pw, 1.5, along ? z0 : -pd, along ? z1 : pd, C(k % 2 ? 0x4f9a3f : 0x5aab48)); if (!along) break; }
+    if (!along) for (let k = 0; k < 10; k++) { const x0 = -pw + k * pw / 5; lflat(fb, bd, x0, x0 + pw / 5, 1.52, -pd, pd, C(k % 2 ? 0x4f9a3f : 0x5aab48)); }
+    const L = (x0, x1, z0, z1) => lflat(B('lines'), bd, x0, x1, 1.56, z0, z1, C(0xffffff));
+    L(-pw, pw, -pd, -pd + 0.15); L(-pw, pw, pd - 0.15, pd); L(-pw, -pw + 0.15, -pd, pd); L(pw - 0.15, pw, -pd, pd);
+    if (along) L(-pw, pw, -0.08, 0.08); else L(-0.08, 0.08, -pd, pd);
+    // roofs over the two long stands and floodlight masts on the corners
+    for (const s2 of [-1, 1]) {
+      if (along) lbox(fb, bd, s2 > 0 ? iw - 2 : -hw - 1, s2 > 0 ? hw + 1 : -iw + 2, h + 5, h + 5.6, -hd + 4, hd - 4, C(0xe8e8e8), true);
+      else lbox(fb, bd, -hw + 4, hw - 4, h + 5, h + 5.6, s2 > 0 ? id - 2 : -hd - 1, s2 > 0 ? hd + 1 : -id + 2, C(0xe8e8e8), true);
+    }
+    for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      const lx = sx * (hw - 1), lz = sz * (hd - 1), p = W(bd, lx, 0, lz);
+      lbox(fb, at(p[0], p[2]), -0.4, 0.4, 0, h + 26, -0.4, 0.4, C(0xb8bcc0));
+      lbox(B('glow'), at(p[0], p[2], bd.rot), -2.4, 2.4, h + 24, h + 28, -0.3, 0.3, C(0xfffbe6));
+    }
+    lbox(fb, bd, -0.6, 0.6, h, h + 8, -hd + 0.5, -hd + 1, C(0x333333));   // the big screen's post
+    lbox(fb, bd, -6, 6, h + 6, h + 12, -hd + 0.4, -hd + 0.9, C(0x1a1a22));
+  }
+
+  // the Menora arena: a hall with a curved roof, glass band at the entrance level, coloured light strips
+  function drawArena(bd) {
+    const fb = B('flat'), hw = bd.w / 2, hd = bd.d / 2, h = bd.h;
+    walls(bd, cell('glass'), 3.2, C(0xbfd4e4), 0, GF + 1, { floorH: GF + 1 });
+    walls(bd, cell('concrete'), 3.2, C(0xe8e6e0), GF + 1, h - 2, {});
+    for (const [y, c] of [[h - 2.4, 0xf2d21d], [h - 3.2, 0xd32f2f]]) { const t = 0.15; lbox(fb, bd, -hw - t, hw + t, y, y + 0.35, -hd - t, hd + t, C(c), false, false); }
+    const along = bd.d >= bd.w, span = along ? hw : hd, rise = Math.min(9, span * 0.35), n = 8, p = (lx, y, lz) => W(bd, lx, y, lz);
+    for (let k = 0; k < n; k++) {
+      const a0 = Math.PI * (k / n), a1 = Math.PI * ((k + 1) / n), s0 = -Math.cos(a0) * span, s1 = -Math.cos(a1) * span, y0 = h - 2 + Math.sin(a0) * rise, y1 = h - 2 + Math.sin(a1) * rise;
+      if (along) fb.quad(p(s0, y0, -hd), p(s0, y0, hd), p(s1, y1, hd), p(s1, y1, -hd), C(k % 2 ? 0xcfd6dc : 0xc4ccd3));
+      else fb.quad(p(-hw, y0, s0), p(hw, y0, s0), p(hw, y1, s1), p(-hw, y1, s1), C(k % 2 ? 0xcfd6dc : 0xc4ccd3));
+      for (const e of along ? [-hd, hd] : [-hw, hw]) { const q = along ? [p(s0, h - 2, e), p(s1, h - 2, e), p(s1, y1, e), p(s0, y0, e)] : [p(e, h - 2, s0), p(e, h - 2, s1), p(e, y1, s1), p(e, y0, s0)]; fb.quad(q[0], q[1], q[2], q[3], C(0xdcdcd6)); }
     }
   }
 
@@ -532,13 +663,38 @@ export function buildCity(map) {
     }
   }
 
+  // the blue enamel house-number plate by the street door: number and street name (municipality address points)
+  function plate(bd, lx, lz, y) {
+    if (!bd.num || !bd.street) return;
+    const f = Math.sign(lx) || 1, o = lx + f * 0.03, a = lz + f * 0.24, b = lz - f * 0.24;
+    signReq('plate', bd.num + '|' + bd.street, [bd.num, bd.street], [[W(bd, o, y, a), W(bd, o, y, b), W(bd, o, y + 0.36, b), W(bd, o, y + 0.36, a)]]);
+  }
+  // the stairwell above the street door: a tall strip of small windows (the "thermometer" of the Bauhaus blocks)
+  function stairwell(bd, f, hw, zc, h, tint) {
+    if (h < 7 || !(bd.style === STYLE.BAUHAUS || bd.style === STYLE.SIXTIES || bd.style === STYLE.MODERN || bd.style === STYLE.OLD) || bd.landmark) return;
+    const o = f * (hw + 0.04), floors = Math.max(1, Math.floor((h - GF) / FLOOR));
+    tquad(bd, [o, zc - f * 0.7], [o, zc + f * 0.7], GF + 0.4, GF + floors * FLOOR - 0.4, tint.clone().lerp(C(0xffffff), 0.5), cell('stair'), 1, 0, floors);
+  }
+
   function drawShopFront(bd, gTint) {
     const f = bd.face || 1, hw = bd.w / 2, hd = bd.d / 2, n = bd.shops.length, fb = B('det');
+    plate(bd, f * hw, -hd + 0.45, 2.55);
     for (let i = 0; i < n; i++) {
       const z0 = -hd + (i * bd.d) / n, z1 = -hd + ((i + 1) * bd.d) / n;
       const left = f === 1 ? z1 : z0, right = f === 1 ? z0 : z1;
       const kind = SHOP_KINDS[bd.shops[i]] || 'kiosk';
       tquad(bd, [f * hw, right], [f * hw, left], 0, GF, C(0xffffff), cell('shop_' + kind), 1, 0.003, 0.997);
+      // a business with a known name: its own sign board over the shop (the painted kind sign is covered by a plain band)
+      const nm = bd.shopNames && bd.shopNames[i];
+      if (nm) {
+        const o = f * (hw + 0.07), zl = Math.min(left, right) + 0.2, zr = Math.max(left, right) - 0.2;
+        const A = f === 1 ? zr : zl, Z = f === 1 ? zl : zr, ob = f * (hw + 0.025);
+        // the board on the slab line above the shop, read from the street; the painted kind sign below gets the board's colour
+        signReq('shop', nm[0] + '|' + nm[1] + '|' + kind, [nm[0], nm[1], kind, hash(bd.x + i, bd.z)],
+          [[W(bd, o, GF + 0.02, A), W(bd, o, GF + 0.02, Z), W(bd, o, GF + 0.78, Z), W(bd, o, GF + 0.78, A)]],
+          [W(bd, ob, GF * 0.70, A), W(bd, ob, GF * 0.70, Z), W(bd, ob, GF * 0.97, Z), W(bd, ob, GF * 0.97, A)]);
+        lbox(B('flat'), bd, f * hw, f * (hw + 0.06), GF - 0.02, GF + 0.82, zl - 0.05, zr + 0.05, C(0x3a3a3a), true);
+      }
       // an awning over most shops
       const ha = hash(bd.x + i, bd.z - i);
       if (ha < 0.7) {
@@ -561,6 +717,14 @@ export function buildCity(map) {
         lbox(fb, bd, f * (hw + 0.2), f * (hw + 0.6), 0, 1.3, mid + 0.6, mid + 1.4, C(0x3a6ea8));
         lbox(fb, bd, f * (hw + 0.2), f * (hw + 0.6), 0, 1.7, mid - 1.5, mid - 0.7, C(0xd8d8d8));
         lbox(fb, bd, f * (hw + 0.6), f * (hw + 0.62), 0.2, 1.6, mid - 1.45, mid - 0.75, C(0xbfe3ff));
+      } else if (kind === 'spices' || kind === 'deli' || (bd.market === 'levinsky' && kind === 'grocery')) {
+        // open sacks of spices, nuts and dried fruit on the pavement
+        const sack = [0xc0392b, 0xe67e22, 0xf1c40f, 0x8e6b3a, 0x6b8e23, 0xd9b26a, 0xa0522d];
+        for (let k = 0; k < 4; k++) {
+          const z = mid - 1.5 + k * 1.0;
+          lbox(fb, bd, f * (hw + 0.25), f * (hw + 0.85), 0, 0.55, z - 0.4, z + 0.4, C(0xd8c8a0));
+          lbox(fb, bd, f * (hw + 0.3), f * (hw + 0.8), 0.55, 0.68, z - 0.35, z + 0.35, C(sack[(k + i) % 7]));
+        }
       } else if (kind === 'flowers') {
         for (let k = 0; k < 4; k++) { const z = mid - 1.4 + k * 0.9; lbox(fb, bd, f * (hw + 0.3), f * (hw + 0.7), 0, 0.5, z - 0.2, z + 0.2, C(0x666666)); lbox(fb, bd, f * (hw + 0.25), f * (hw + 0.75), 0.5, 0.85, z - 0.25, z + 0.25, C([0xe53935, 0xfdd835, 0xf06292, 0xffffff][k])); }
       }
@@ -731,6 +895,12 @@ export function buildCity(map) {
         fb.tri(top, mid(-0.28), tip, greens[k % 3]);
         fb.tri(top, tip, mid(0.28), greens[(k + 1) % 3]);
       }
+    } else if (kind === 'pine') {
+      // Aleppo pine / cypress: a tall bare trunk and a dark, layered crown
+      box(0.2, 0, bd.h * 0.55, C(0x5f4330));
+      const dark = [C(0x2f5a34), C(0x36663a), C(0x284f2e)];
+      if (bd.tint === 2) { cone(fb, bd.x, bd.z, 1.1, bd.h * 0.15, bd.h + 1.5, dark[0], dark[1], 6); return; }   // a cypress
+      for (let k = 0; k < 3; k++) cone(fb, bd.x, bd.z, 2.6 - k * 0.6, bd.h * (0.5 + k * 0.17), bd.h * (0.72 + k * 0.17), dark[k % 3], dark[(k + 1) % 3], 7);
     } else if (kind === 'ficus') {
       box(0.32, 0, bd.h * 0.45, C(0x6b4a2f));
       box(2.5, bd.h * 0.4, bd.h * 0.85, greens[bd.tint % 3]);
@@ -742,14 +912,52 @@ export function buildCity(map) {
     }
   }
 
+  // a market stall: a counter with its goods in piles, posts and an awning. Carmel stalls' awnings reach over the walkway
+  // (both sides together roof the market street); the craft fair has light white canopies; match-day stalls hang scarves.
+  const GOODS = {
+    fruit: [0xd9362b, 0xf29b1d, 0xf2d21d, 0x5aa832, 0xe8603a, 0x7a3fa0], veg: [0x3f8f2f, 0x5aa832, 0xd9362b, 0xe8e2d0, 0x8a5a2a, 0x2f6f2f],
+    spices: [0xc0392b, 0xe67e22, 0xf1c40f, 0x8e6b3a, 0x6b8e23, 0xa0522d], sweets: [0xf06292, 0xffd54f, 0x8d5524, 0xffffff, 0x4fc3f7, 0xe57373],
+    nuts: [0xc8a26a, 0x8a5a2a, 0xe0c48a, 0x6b4a2f, 0xd9b26a, 0xa07040], fish: [0xc0c8d0, 0x9aa8b4, 0xe8eef2, 0x7a8a96, 0xf0f0f0, 0xb0bcc6],
+    bread: [0xc8842a, 0xe0a64a, 0xa8641e, 0xf2d29a, 0xb87a3a, 0xd8a050], flowers: [0xe53935, 0xfdd835, 0xf06292, 0xffffff, 0xab47bc, 0x43a047],
+    clothes: [0x1e88e5, 0xe53935, 0x222222, 0xf5f5f5, 0x8e24aa, 0x43a047], craft: [0xc0392b, 0x2980b9, 0xf1c40f, 0x16a085, 0x8e44ad, 0xd35400],
+    food: [0xe8c55a, 0xe05a3a, 0x5aa83a, 0xf2f2e0, 0xc8742a, 0x8a5a2a], scarves: [0xf2d21d, 0x1e4fb4, 0xf2d21d, 0x1e4fb4, 0xffffff, 0xf2d21d],
+  };
   function drawStall(fb, bd) {
-    const f = bd.face || 1, col = C([0xd94f3d, 0x3d8fd9, 0xe8b23a, 0x4caf6a, 0xf08a4b, 0xffffff][bd.tint % 6]);
-    lbox(fb, bd, -0.8, 0.8, 0, 0.9, -1.4, 1.4, C(0x8b6b45));
-    const goods = [0xd9362b, 0xf29b1d, 0x5aa832, 0xf2d21d, 0x7a3fa0, 0xe8e2d0];
-    for (let k = 0; k < 3; k++) lbox(fb, bd, -0.6, 0.6, 0.9, 1.12 + (k % 2) * 0.1, -1.3 + k * 0.9, -0.5 + k * 0.9, C(goods[(bd.tint + k * 2) % 6]));
-    for (const z of [-1.4, 1.4]) lbox(fb, bd, -f * 0.8 - 0.05, -f * 0.8 + 0.05, 0.9, 2.6, z - 0.05, z + 0.05, C(0x555555));
-    const p = (lx, y, lz) => W(bd, lx, y, lz);
-    fb.quad(p(-f * 0.9, 2.6, -1.6), p(-f * 0.9, 2.6, 1.6), p(f * 1.5, 2.05, 1.6), p(f * 1.5, 2.05, -1.6), col);
+    const f = bd.face || 1, goods = bd.goods || 'fruit', hd = bd.d / 2, hw = bd.w / 2;
+    let cols = GOODS[goods] || GOODS.fruit;
+    if (goods === 'scarves' && bd.side === 'red') cols = [0xd32f2f, 0xffffff, 0xd32f2f, 0xffffff, 0xd32f2f, 0xb71c1c];
+    if (goods === 'craft') {
+      // a folding table with crafts and a white canopy on four poles
+      lbox(fb, bd, -hw, hw, 0.72, 0.78, -hd, hd, C(0xefefef));
+      for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) lbox(fb, bd, sx * hw - 0.03, sx * hw + 0.03, 0, 2.4, sz * hd - 0.03, sz * hd + 0.03, C(0xdddddd), false, false);
+      for (let k = 0; k < 5; k++) lbox(fb, bd, -hw * 0.6, hw * 0.6, 0.78, 0.86 + (k % 3) * 0.06, -hd + 0.2 + k * (bd.d - 0.4) / 5, -hd + 0.15 + (k + 1) * (bd.d - 0.4) / 5, C(cols[(k + bd.tint) % 6]));
+      const p = (lx, y, lz) => W(bd, lx, y, lz);
+      fb.quad(p(-hw - 0.2, 2.4, -hd - 0.2), p(hw + 0.2, 2.4, -hd - 0.2), p(hw + 0.2, 2.4, hd + 0.2), p(-hw - 0.2, 2.4, hd + 0.2), C(0xf8f8f4));
+      fb.tri(p(-hw - 0.2, 2.4, -hd - 0.2), p(hw + 0.2, 2.4, -hd - 0.2), p(0, 2.9, 0), C(0xf0f0ec)); fb.tri(p(-hw - 0.2, 2.4, hd + 0.2), p(hw + 0.2, 2.4, hd + 0.2), p(0, 2.9, 0), C(0xf0f0ec));
+      return;
+    }
+    // the counter and the goods heaped on it in crates, a few crates on the ground in front
+    lbox(fb, bd, -hw, hw, 0, 0.85, -hd, hd, C(0x8b6b45));
+    const n = Math.max(3, Math.round(bd.d / 0.7));
+    for (let k = 0; k < n; k++) {
+      const z0 = -hd + 0.08 + k * (bd.d - 0.16) / n, z1 = z0 + (bd.d - 0.16) / n - 0.06, col = C(cols[(k + bd.tint) % 6]);
+      if (goods === 'clothes' || goods === 'scarves') { lbox(fb, bd, -f * hw * 0.2 - 0.04, -f * hw * 0.2 + 0.04, 1.1, 2.3, z0, z1, col); continue; }   // hanging on a rail
+      const peak = goods === 'spices' ? 0.35 : 0.18 + hash(k, bd.x) * 0.12;
+      lbox(fb, bd, -hw + 0.12, hw - 0.12, 0.85, 0.95, z0, z1, C(0x6e5235));
+      if (goods === 'spices') fb.tri(W(bd, -hw + 0.2, 0.95, (z0 + z1) / 2), W(bd, hw - 0.2, 0.95, (z0 + z1) / 2), W(bd, 0, 0.95 + peak, (z0 + z1) / 2), col);
+      lbox(fb, bd, -hw + 0.16, hw - 0.16, 0.95, 0.95 + peak, z0 + 0.04, z1 - 0.04, col);
+    }
+    if (goods === 'clothes' || goods === 'scarves') lbox(fb, bd, -f * hw * 0.2 - 0.03, -f * hw * 0.2 + 0.03, 2.3, 2.36, -hd, hd, C(0x777777));
+    if (hash(bd.x, bd.z) < 0.6 && goods !== 'clothes' && goods !== 'scarves') lbox(fb, bd, f * (hw + 0.05), f * (hw + 0.6), 0, 0.4, -hd * 0.6, hd * 0.2, C(cols[(bd.tint + 3) % 6]).multiplyScalar(0.9));
+    for (const z of [-hd, hd]) lbox(fb, bd, -f * hw - 0.05, -f * hw + 0.05, 0.85, 3.5, z - 0.05, z + 0.05, C(0x555555));
+    // the awning: striped cloth from the back posts out over the walkway (to the middle of the market street)
+    const reach = bd.cover ? Math.max(1.5, bd.cover - 0.3) : 1.5, colA = C([0xd94f3d, 0x3d8fd9, 0xe8b23a, 0x4caf6a, 0xf08a4b, 0xffffff][bd.tint % 6]);
+    if (goods === 'scarves') colA.set(bd.side === 'red' ? 0xd32f2f : 0x1e4fb4);
+    const p = (lx, y, lz) => W(bd, lx, y, lz), nStr = 4;
+    for (let k = 0; k < nStr; k++) {
+      const z0 = -hd - 0.35 + k * (bd.d + 0.7) / nStr, z1 = z0 + (bd.d + 0.7) / nStr;
+      fb.quad(p(-f * hw, 3.5, z0), p(-f * hw, 3.5, z1), p(f * (hw + reach), 3.15, z1), p(f * (hw + reach), 3.15, z0), k % 2 ? colA : C(0xf6f1e6));
+    }
   }
 
   function drawFountain(fb, bd) {
@@ -770,7 +978,8 @@ export function buildCity(map) {
 
   // ======================= café tables, street furniture, the beach =======================
   const UMB = [0xd94f3d, 0x2f7a4c, 0xf6f1e6, 0x2c62b8, 0xe8a417, 0x8a2f4f];
-  for (const t of map.cafeTables || []) job(t.x, t.z, () => {
+  for (const t of map.cafeTables || []) fjob(t.x, t.z, () => {
+    if (t.broken) return;
     const fb = B('det');
     post(fb, t.x, t.z, 0.05, 0, 0.72, C(0x444444));
     const top = discPts([t.x, t.z], 0.4, 6).map((q) => [q[0], 0.74, q[1]]);
@@ -780,7 +989,8 @@ export function buildCity(map) {
       cone(fb, t.x, t.z, 1.25, 2.1, 2.55, C(UMB[t.color % 6]), C(0xffffff), 6);
     }
   });
-  for (const s of map.cafes || []) job(s.x, s.z, () => {
+  for (const s of map.cafes || []) fjob(s.x, s.z, () => {
+    if (s.broken) return;
     const fb = B('det'), here = at(s.x, s.z, s.yaw), col = C(0x6b4a2f);
     lflat(fb, here, -0.2, 0.2, 0.45, -0.2, 0.2, col);
     lwallX(fb, here, -0.2, 0.2, 0.45, 0.95, -0.22, col);
@@ -788,7 +998,8 @@ export function buildCity(map) {
     lwallX(fb, here, -0.18, 0.18, 0, 0.45, -0.15, C(0x333333));
   });
 
-  for (const s of map.street || []) job(s.x, s.z, () => {
+  for (const s of map.street || []) fjob(s.x, s.z, () => {
+    if (s.broken) return;
     const fb = B('det'), here = at(s.x, s.z, s.yaw);
     if (s.type === 'lamp') {
       lbox(fb, here, -0.07, 0.07, 0, 7.2, -0.07, 0.07, C(0x7d8288), false, false);
@@ -813,7 +1024,7 @@ export function buildCity(map) {
       const grey = C(0xb7bcc2);
       for (const lx of [-2, 2]) lbox(fb, here, lx - 0.05, lx + 0.05, 0, 2.5, -0.75, -0.65, grey);
       lbox(fb, here, -2.2, 2.2, 2.5, 2.65, -0.9, 0.7, C(0xe9ecef), true);
-      fb.quad(W(here, -2, 0.3, -0.7), W(here, 2, 0.3, -0.7), W(here, 2, 2.4, -0.7), W(here, -2, 2.4, -0.7), C(0x9fc7d9));
+      if (!s.glassBroken) fb.quad(W(here, -2, 0.3, -0.7), W(here, 2, 0.3, -0.7), W(here, 2, 2.4, -0.7), W(here, -2, 2.4, -0.7), C(0x9fc7d9));
       tquad(here, [2.02, -0.75], [2.02, 0.45], 0.25, 2.25, C(0xffffff), cell('poster'), 1, 0.003, 0.997);
       lbox(fb, here, -1.6, 1.0, 0.45, 0.52, -0.65, -0.25, C(0x8a8f96));
       const sx = -2.6, sz = 0.4;
@@ -828,6 +1039,31 @@ export function buildCity(map) {
       lbox(fb, here, -0.6, 0.6, 0.15, 1.25, -0.75, 0.75, C(0x2e7d32));
       lbox(fb, here, -0.62, 0.62, 1.25, 1.33, -0.78, 0.78, C(0x1f5f24));
       for (const [x, z] of [[-0.45, -0.6], [0.45, -0.6], [-0.45, 0.6], [0.45, 0.6]]) lbox(fb, here, x - 0.07, x + 0.07, 0, 0.15, z - 0.07, z + 0.07, C(0x222222), false, false);
+    } else if (s.type === 'hydrant') {
+      // the red fire hydrant on the kerb
+      cyl(fb, s.x, s.z, 0.14, 0, 0.6, C(0xc62828), 6, C(0xb71c1c));
+      cyl(fb, s.x, s.z, 0.1, 0.6, 0.72, C(0xb71c1c), 6, C(0xa01818));
+      lbox(fb, here, -0.24, 0.24, 0.38, 0.46, -0.05, 0.05, C(0xb71c1c));
+    } else if (s.type === 'bikeShare') {
+      // a bike-share dock: a row of green posts, a few bikes, the payment pillar
+      lbox(fb, here, -0.15, 0.15, 0, 1.6, -0.15, 0.15, C(0x2e7d32));
+      lbox(fb, here, -0.17, 0.17, 1.2, 1.5, -0.16, 0.16, C(0xf2f2f2));
+      for (let k = 1; k <= 4; k++) {
+        lbox(fb, here, -0.05, 0.05, 0, 0.75, -0.05 + k * 0.9, 0.05 + k * 0.9, C(0x2e7d32));
+        if (hash(s.x + k, s.z) < 0.65) {
+          lbox(fb, here, -0.6, 0.6, 0.55, 0.62, k * 0.9 - 0.03, k * 0.9 + 0.03, C(0x2e7d32));
+          for (const wx of [-0.5, 0.5]) lbox(fb, here, wx - 0.3, wx + 0.3, 0.05, 0.6, k * 0.9 - 0.02, k * 0.9 + 0.02, C(0x222222));
+        }
+      }
+    } else if (s.type === 'drinking') {
+      lbox(fb, here, -0.15, 0.15, 0, 0.95, -0.15, 0.15, C(0x9aa3ad));
+      lbox(fb, here, -0.25, 0.25, 0.95, 1.05, -0.25, 0.25, C(0xb8c0c8));
+    } else if (s.type === 'recycling') {
+      // the wire cage for plastic bottles and the orange/blue bins
+      lbox(fb, here, -0.6, 0.6, 0, 1.6, -0.5, 0.5, C(0x9ad0e8));
+      lbox(fb, here, -0.62, 0.62, 1.6, 1.68, -0.52, 0.52, C(0x2e6da4));
+      lbox(fb, here, 0.8, 1.6, 0, 1.2, -0.45, 0.45, C(0xef7d22));
+      lbox(fb, here, -1.6, -0.8, 0, 1.2, -0.45, 0.45, C(0x1f5fb0));
     } else if (s.type === 'bin') {
       lbox(fb, here, -0.28, 0.28, 0.25, 0.95, -0.28, 0.28, C(0x2f7d3a));
       lbox(fb, here, -0.04, 0.04, 0, 0.3, -0.04, 0.04, C(0x555555));
@@ -874,6 +1110,157 @@ export function buildCity(map) {
       }
     }
   });
+
+  // the white lines of the pitches: the outline and the middle line, goals or hoops at the ends
+  for (const pt of map.pitches || []) job(pt.x, pt.z, () => {
+    const P = pt.pts, fl = B('lines'), white = C(0xffffff);
+    for (let i = 0; i < P.length; i++) flatStrip(fl, P[i], P[(i + 1) % P.length], 0.06, -0.03, white);
+    if (P.length >= 4) {
+      const m1 = [(P[0][0] + P[1][0]) / 2, (P[0][1] + P[1][1]) / 2], m2 = [(P[2][0] + P[3][0]) / 2, (P[2][1] + P[3][1]) / 2];
+      flatStrip(fl, m1, m2, 0.06, -0.03, white);
+      const e1 = [(P[1][0] + P[2][0]) / 2, (P[1][1] + P[2][1]) / 2], e2 = [(P[3][0] + P[0][0]) / 2, (P[3][1] + P[0][1]) / 2];
+      for (const e of [e1, e2]) {
+        const tx = e[0] + (pt.x - e[0]) * 0.03, tz = e[1] + (pt.z - e[1]) * 0.03;
+        if (pt.sport === 'basketball') { post(B('flat'), tx, tz, 0.06, 0, 3.05, C(0x555555)); lbox(B('flat'), at(tx, tz, Math.atan2(pt.x - tx, pt.z - tz)), -0.9, 0.9, 2.9, 3.9, 0, 0.05, C(0xffffff)); }
+        else if (pt.sport === 'soccer' || pt.sport === 'any') { const q = at(tx, tz, Math.atan2(pt.x - tx, pt.z - tz) + Math.PI / 2); lbox(B('flat'), q, -2.5, -2.4, 0, 2, -0.05, 0.05, white); lbox(B('flat'), q, 2.4, 2.5, 0, 2, -0.05, 0.05, white); lbox(B('flat'), q, -2.5, 2.5, 1.95, 2.05, -0.05, 0.05, white); }
+        else if (pt.sport === 'tennis' && e === e1) { const q = at(pt.x, pt.z, Math.atan2(e[0] - pt.x, e[1] - pt.z) + Math.PI / 2); lbox(B('flat'), q, -5.5, 5.5, 0, 0.95, -0.02, 0.02, C(0x222222)); }
+      }
+    }
+  });
+
+  // ======================= the bike network (sim/places.js map.bikePaths) =======================
+  // red-brown lanes with white bicycles where they run beside the carriageway, through parks and along the promenade
+  for (const bp of map.bikePaths || []) {
+    for (let i = 1; i < bp.pts.length; i++) {
+      const a = bp.pts[i - 1], b = bp.pts[i], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (len < 0.5) continue;
+      job(a[0], a[1], () => {
+        const dx = (b[0] - a[0]) / len, dz = (b[1] - a[1]) / len, half = bp.w / 2;
+        for (let d = 0; d < len; d += 6) {
+          const e = Math.min(len, d + 6), m = [a[0] + dx * (d + e) / 2, a[1] + dz * (d + e) / 2];
+          if (onRoad(map, m[0], m[1], 0.2) || buildingAt(map, m[0], m[1], 0)) continue;
+          const A = [a[0] + dx * d, a[1] + dz * d], Z = [a[0] + dx * e, a[1] + dz * e];
+          const P = (q, o) => [q[0] - dz * o, 0.018, q[1] + dx * o];
+          B('tex').quad(P(A, -half), P(A, half), P(Z, half), P(Z, -half), C(0xffffff), [0, 0], [1, 0], [1, (e - d) / 6], [0, (e - d) / 6], cell('bike'));
+        }
+      });
+    }
+  }
+
+  // ======================= the key places' things (sim/places.js map.decor) =======================
+  for (const d of map.decor || []) {
+    if (d.t === 'ground') continue;
+    const px = d.x ?? d.a[0], pz = d.z ?? d.a[1];
+    job(px, pz, () => drawDecor(d));
+  }
+  function drawDecor(d) {
+    const fb = B('flat'), det = B('det');
+    switch (d.t) {
+      case 'strip': {
+        const q = strip(d.a, d.b, d.half);
+        if (d.along) { const len = Math.hypot(d.b[0] - d.a[0], d.b[1] - d.a[1]); B('tex').quad([q[0][0], d.y, q[0][1]], [q[3][0], d.y, q[3][1]], [q[2][0], d.y, q[2][1]], [q[1][0], d.y, q[1][1]], C(d.color ?? 0xffffff), [0, 0], [1, 0], [1, len / 6], [0, len / 6], cell(d.cell)); }
+        else ground(B('tex'), q, d.y, C(d.color ?? 0xffffff), cell(d.cell || 'plaza'), d.scale || 4);
+        return;
+      }
+      case 'rails': {
+        // the old railway: sleepers and two steel rails
+        const len = Math.hypot(d.b[0] - d.a[0], d.b[1] - d.a[1]), dx = (d.b[0] - d.a[0]) / len, dz = (d.b[1] - d.a[1]) / len;
+        for (let t = 0.3; t < len; t += 0.8) { const c = [d.a[0] + dx * t, d.a[1] + dz * t]; flatStrip(det, [c[0] - dz * 1.2, c[1] + dx * 1.2], [c[0] + dz * 1.2, c[1] - dx * 1.2], 0.12, 0.05, C(0x6b4a2f)); }
+        for (const o of [-0.72, 0.72]) lbox(det, at(d.a[0] - dz * o + dx * len / 2, d.a[1] + dx * o + dz * len / 2, Math.atan2(dx, dz)), -0.04, 0.04, 0.05, 0.16, -len / 2, len / 2, C(0x7a6a5a), false);
+        return;
+      }
+      case 'wall': { const len = Math.hypot(d.b[0] - d.a[0], d.b[1] - d.a[1]), r = Math.atan2(d.b[0] - d.a[0], d.b[1] - d.a[1]); lbox(fb, at((d.a[0] + d.b[0]) / 2, (d.a[1] + d.b[1]) / 2, r), -d.th / 2, d.th / 2, d.y0, d.y1, -len / 2, len / 2, C(d.color)); return; }
+      case 'hedge': { const len = Math.hypot(d.b[0] - d.a[0], d.b[1] - d.a[1]), r = Math.atan2(d.b[0] - d.a[0], d.b[1] - d.a[1]); lbox(fb, at((d.a[0] + d.b[0]) / 2, (d.a[1] + d.b[1]) / 2, r), -0.4, 0.4, 0, d.h, -len / 2, len / 2, C(0x3f7f3a)); return; }
+      case 'wave': {
+        // a wooden dune of the Namal deck: slats stepping up and down
+        const here = at(d.x, d.z, 0), n = 8;
+        for (let k = 0; k < n; k++) { const t0 = k / n, t1 = (k + 1) / n, y = Math.sin(((t0 + t1) / 2) * Math.PI) * d.h; lbox(fb, here, -d.w / 2, d.w / 2, 0, y, -d.len / 2 + t0 * d.len, -d.len / 2 + t1 * d.len, C(k % 2 ? 0xb98a5a : 0xa97a4c)); }
+        return;
+      }
+      case 'oldcrane': {
+        const here = at(d.x, d.z, d.yaw), steel = C(0x4a5560);
+        for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) lbox(fb, here, sx * 1.6 - 0.2, sx * 1.6 + 0.2, 0, 12, sz * 1.6 - 0.2, sz * 1.6 + 0.2, steel, false, false);
+        lbox(fb, here, -2, 2, 12, 15, -2, 2, C(0x5a6570));
+        lbox(fb, here, -0.6, 0.6, 15, 16.2, -9, 22, steel);
+        lbox(fb, here, -1.4, 1.4, 13, 15, -11, -8, C(0x6a6a6a));
+        lbox(fb, here, -0.04, 0.04, 6, 15, 18, 18.08, C(0x222222), false, false);
+        return;
+      }
+      case 'carousel': {
+        const cols = [0xe53935, 0xfdd835, 0x1e88e5, 0x43a047, 0xffffff, 0xab47bc];
+        cyl(fb, d.x, d.z, 5.2, 0, 0.4, C(0xd8c8a0), 16, C(0xe8dcc0));
+        cyl(fb, d.x, d.z, 0.6, 0.4, 4.2, C(0xf2d21d), 8);
+        for (let k = 0; k < 12; k++) { const a = k / 12 * Math.PI * 2, hx = d.x + Math.cos(a) * 3.8, hz = d.z + Math.sin(a) * 3.8; post(fb, hx, hz, 0.03, 0.4, 4.2, C(0xdddddd)); lbox(fb, at(hx, hz, a), -0.18, 0.18, 1.0 + (k % 2) * 0.4, 1.7 + (k % 2) * 0.4, -0.6, 0.6, C(cols[k % 6])); }
+        cone(fb, d.x, d.z, 5.6, 4.2, 6.2, C(0xe53935), C(0xffffff), 12);
+        return;
+      }
+      case 'lighthouse': {
+        const y0 = d.y0 || 0, h = d.h;
+        for (let k = 0; k < 4; k++) cyl(fb, d.x, d.z, 1.3 - k * 0.12, y0 + k * h / 4, y0 + (k + 1) * h / 4, C(d.jaffa ? 0xf4efe4 : k % 2 ? 0xd32f2f : 0xffffff), 10);
+        cyl(fb, d.x, d.z, 1.2, y0 + h, y0 + h + 0.3, C(0x333333), 10, C(0x333333));
+        cyl(B('glow'), d.x, d.z, 0.7, y0 + h + 0.3, y0 + h + 1.5, C(0xfff3b0), 8);
+        cone(fb, d.x, d.z, 1.0, y0 + h + 1.5, y0 + h + 2.4, C(d.jaffa ? 0x3a5a3a : 0xd32f2f), C(0x333333), 8);
+        return;
+      }
+      case 'fountain': {
+        // a round basin with jets of water
+        cyl(fb, d.x, d.z, d.r, 0, 0.55, C(0xd8d4c8), 16, C(0x6cc4d8));
+        cyl(B('glow'), d.x, d.z, d.r * 0.92, 0.5, 0.56, C(0x8fd8ea), 16, C(0x8fd8ea));
+        for (let k = 0; k < 8; k++) { const a = k / 8 * Math.PI * 2, jx = d.x + Math.cos(a) * d.r * 0.6, jz = d.z + Math.sin(a) * d.r * 0.6; post(det, jx, jz, 0.06, 0.5, 2.2, C(0xdff4fa)); }
+        post(det, d.x, d.z, 0.12, 0.5, 3.6, C(0xeaf8fc));
+        return;
+      }
+      case 'sculpture': {
+        const here = at(d.x, d.z, hash(d.x, d.z) * 6);
+        lbox(fb, here, -0.5, 0.5, 0, 0.5, -0.5, 0.5, C(0xbdb6a8));
+        lbox(fb, here, -0.25, 0.25, 0.5, 0.5 + d.h * 0.6, -0.4, 0.4, C(d.color));
+        lbox(fb, here, -0.6, 0.35, 0.5 + d.h * 0.55, 0.5 + d.h, -0.15, 0.15, C(d.color).multiplyScalar(0.9));
+        return;
+      }
+      case 'pergola': {
+        const here = at(d.x, d.z, 0), wood = C(0x8a6a48);
+        for (const [sx, sz] of [[-1.6, -3], [1.6, -3], [1.6, 3], [-1.6, 3]]) lbox(fb, here, sx - 0.1, sx + 0.1, 0, 2.8, sz - 0.1, sz + 0.1, wood);
+        for (let k = -3; k <= 3; k += 0.6) lbox(fb, here, -1.9, 1.9, 2.8, 2.9, k - 0.05, k + 0.05, wood);
+        lbox(fb, here, -1.2, -0.8, 0.42, 0.48, -2.6, 2.6, C(0x9a6a3f));
+        return;
+      }
+      case 'barrier': {
+        // a grey police barrier
+        const here = at(d.x, d.z, d.rot), g = C(0xb0b6bc);
+        for (const lz of [-1.1, 1.1]) lbox(fb, here, -0.04, 0.04, 0, 1.1, lz - 0.03, lz + 0.03, g);
+        for (const y of [0.25, 1.05]) lbox(fb, here, -0.03, 0.03, y, y + 0.05, -1.1, 1.1, g);
+        for (let k = -0.9; k <= 0.9; k += 0.3) lbox(det, here, -0.015, 0.015, 0.3, 1.05, k - 0.015, k + 0.015, g);
+        return;
+      }
+      case 'coach': {
+        const here = at(d.x, d.z, d.rot), body = C(0xf2f2f2), stripe = C(d.side === 'red' ? 0xd32f2f : 0x1e4fb4);
+        lbox(fb, here, -1.25, 1.25, 0.4, 3.4, -6, 6, body, true);
+        for (const sx of [-1.26, 1.26]) lbox(fb, here, sx - 0.01, sx + 0.01, 1.7, 2.7, -5.6, 5.4, C(0x2b3d4d));
+        lbox(fb, here, -1.27, 1.27, 0.9, 1.3, -6, 6, stripe);
+        for (const [wx, wz] of [[-1.1, -4], [1.1, -4], [-1.1, 4], [1.1, 4]]) lbox(fb, here, wx - 0.15, wx + 0.15, 0, 0.9, wz - 0.5, wz + 0.5, C(0x222222));
+        return;
+      }
+      case 'banner': {
+        // a banner on two poles: "דרבי" / "משחק היום" in the side's colours (words only, no crests)
+        const kind = d.side === 'red' ? 'banner_red' : 'banner_yellow', here = at(d.x, d.z, d.rot);
+        for (const lz of [-1.6, 1.6]) lbox(fb, here, -0.04, 0.04, 0, 3.4, lz - 0.04, lz + 0.04, C(0x888888));
+        signReq('shop', '|' + d.he + '|' + kind, ['', d.he, kind, 0.1], [0.05, -0.05].map((o) => [W(here, o, 2.3, o > 0 ? 1.55 : -1.55), W(here, o, 2.3, o > 0 ? -1.55 : 1.55), W(here, o, 3.3, o > 0 ? -1.55 : 1.55), W(here, o, 3.3, o > 0 ? 1.55 : -1.55)]));
+        return;
+      }
+    }
+  }
+
+  // boulders of the breakwaters along the rocky shores and Charles Clore
+  for (let z = 4; z < map.h - 4; z += 3.2) {
+    const k = shoreAt(map, z);
+    if (k !== 'rocks' && k !== 'park') continue;
+    const c = coastAt(map, z), x = c + 1 + hash(z, 9) * 4;
+    job(x, z, () => {
+      const r = 0.8 + hash(z, 2) * 1.0, g = 0.5 + hash(z, 4) * 0.2, here = at(x, z, hash(z, 6) * 3);
+      lbox(B('flat'), here, -r, r, -0.3, r * 0.9, -r * 0.8, r * 0.8, new THREE.Color(g, g * 0.97, g * 0.92));
+      if (hash(z, 8) < 0.5) lbox(B('flat'), at(x - 2, z + 1, hash(z, 3)), -r * 0.7, r * 0.7, -0.4, r * 0.5, -r * 0.6, r * 0.6, new THREE.Color(g * 0.9, g * 0.88, g * 0.84));
+    });
+  }
 
   // boats tied up in the two harbours
   if (map.origin) {
@@ -928,7 +1315,7 @@ export function buildCity(map) {
   // ======================= building and dropping chunks =======================
   // building one square, a few dozen things at a time, so it can be spread over several frames
   function* chunkBuilder(ch) {
-    const ctx = { b: {}, plates: [] };
+    const ctx = { b: {}, plates: [], req: [] };
     for (let i = 0; i < ch.jobs.length; i++) {
       CUR = ctx;
       ch.jobs[i]();
@@ -948,9 +1335,31 @@ export function buildCity(map) {
       group.add(m);
       ch.meshes.push(m);
     }
-    ch.plates = ctx.plates;
+    ch.plates = ctx.plates; ch.req = ctx.req; ch.signs = null;
+    furnish(ch);
     ch.gen = null;
   }
+  // the furniture layer of one square (fjob); redrawn on its own after something broke or was mended
+  function furnish(ch) {
+    const ctx = { b: {}, plates: [], req: [] };
+    CUR = ctx;
+    for (const fn of ch.fjobs) fn();
+    CUR = null;
+    for (const [name, batch] of Object.entries(ctx.b)) {
+      if (!batch.n) continue;
+      const m = batch.mesh(mats[name]);
+      m.userData.chunk = [ch.x, ch.z]; m.userData.furn = true;
+      m.name = name;
+      m.userData.detail = name === 'det' || name === 'dglow';
+      m.castShadow = name === 'flat' || name === 'tex';
+      m.receiveShadow = true;
+      m.visible = false;
+      group.add(m);
+      ch.meshes.push(m);
+    }
+    ch.furnDirty = false;
+  }
+  group.userData.refurnish = (x, z) => { const ch = chunks.get(Math.floor(x / CHUNK) + ',' + Math.floor(z / CHUNK)); if (ch && ch.meshes) ch.furnDirty = true; };
   function buildChunk(ch) {
     if (!ch.gen) ch.gen = chunkBuilder(ch);
     while (!ch.gen.next().done && ch.gen);
@@ -959,13 +1368,15 @@ export function buildCity(map) {
   function dropChunk(ch) {
     for (const m of ch.meshes) { group.remove(m); m.geometry.dispose(); }
     for (const [en, he] of ch.plates) signs.give(en, he);
-    ch.meshes = null; ch.plates = [];
+    if (ch.signs) freeSigns(ch.signs);
+    ch.meshes = null; ch.plates = []; ch.req = null; ch.signs = null;
   }
 
   // the towers: always there, in a thinner haze, so Azrieli and Shalom stand on the skyline from far away
   {
-    const ctx = { b: {}, plates: [] };
+    const ctx = { b: {}, plates: [], req: [] };
     for (const bd of map.buildings) if (bd.h >= TALL && !bd.tree) { CUR = ctx; drawThing(bd); CUR = null; }
+    makeSigns(ctx.req);   // the towers' signs stay for good (few)
     for (const cr of map.cranes || []) { CUR = ctx; drawCrane(cr); CUR = null; }
     const far = { tex: farFog(atlasMaterial(atlasTex)), flat: farFog(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })) };
     far.det = far.flat; far.glow = far.dglow = farFog(new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }));
@@ -1000,6 +1411,7 @@ export function buildCity(map) {
   let building = null;
   group.userData.cull = (x, z, range) => {
     const t0 = performance.now(), near = range + CHUNK / 2;
+    let signsMade = false;   // at most one chunk's signs painted per frame
     let next = null, nextD = Infinity;
     for (const ch of chunks.values()) {
       const dx = Math.abs(ch.x - x), dz = Math.abs(ch.z - z);
@@ -1009,9 +1421,19 @@ export function buildCity(map) {
         buildChunk(ch);
         if (building === ch) building = null;
       }
+      if (ch.meshes && ch.furnDirty && !ch.gen) {
+        for (const m of ch.meshes) if (m.userData.furn) { group.remove(m); m.geometry.dispose(); }
+        ch.meshes = ch.meshes.filter((m) => !m.userData.furn);
+        furnish(ch);
+      }
       if (ch.meshes) {
         const detail = visible && Math.hypot(Math.max(0, dx - CHUNK / 2), Math.max(0, dz - CHUNK / 2)) < DETAIL;
         for (const m of ch.meshes) m.visible = m.userData.detail ? detail : visible;
+        // shop names and house numbers: painted while you are near, given back when you are well away
+        const gap = Math.hypot(Math.max(0, dx - CHUNK / 2), Math.max(0, dz - CHUNK / 2));
+        if (detail && !ch.signs && ch.req && ch.req.length && !signsMade) { ch.signs = makeSigns(ch.req); signsMade = true; }
+        else if (ch.signs && gap > DETAIL + 90) { freeSigns(ch.signs); ch.signs = null; }
+        if (ch.signs) for (const m of ch.signs.meshes) m.visible = visible;
         if (dx > near + CHUNK * 2 || dz > near + CHUNK * 2) dropChunk(ch);
       } else if (dx < near + CHUNK && dz < near + CHUNK && Math.max(dx, dz) < nextD) { nextD = Math.max(dx, dz); next = ch; }
     }
@@ -1023,7 +1445,7 @@ export function buildCity(map) {
     sea.update(x, z);
   };
   group.userData.buildAll = () => { for (const ch of chunks.values()) if (!ch.meshes) buildChunk(ch); };
-  group.userData.stats = () => ({ chunks: chunks.size, built: [...chunks.values()].filter((c) => c.meshes).length });
+  group.userData.stats = () => ({ chunks: chunks.size, built: [...chunks.values()].filter((c) => c.meshes).length, signSlots: shopSigns.used() + '/' + shopSigns.size, plateSlots: housePlates.used() + "/" + housePlates.size });
   return group;
 }
 

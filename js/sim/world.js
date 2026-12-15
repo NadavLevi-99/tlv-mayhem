@@ -2,7 +2,8 @@
 import { clamp, makeRng, turnTowards } from './geom.js';
 import { nearestRoad, nearestHospital, resolveCircle } from './map.js';
 import { emit } from './score.js';
-import { attack, throwGrenade, nextWeapon, stepProjectiles, stepPickups } from './combat.js';
+import { attack, throwGrenade, nextWeapon, stepProjectiles, stepPickups, stepAim } from './combat.js';
+import { stepDebris } from './debris.js';
 import { stepVehicles, tryEnterExit } from './vehicle.js';
 import { stepPeds } from './ped.js';
 import { stepHeat } from './heat.js';
@@ -71,6 +72,7 @@ function stepPlayerOnFoot(world, input, dt) {
   const mag = Math.min(1, Math.hypot(f, r));
   p.moving = mag > 0.1;
   if (!p.moving) {
+    if (p.aiming) p.yaw = turnTowards(p.yaw, world.camYaw, 14 * dt);
     // standing still: still make sure nothing left us inside a wall or in the sea
     const res = resolveCircle(world.map, p.x, p.z, 0.4);
     p.x = res.x; p.z = res.z;
@@ -80,10 +82,10 @@ function stepPlayerOnFoot(world, input, dt) {
   let dx = f * Math.sin(cy) - r * Math.cos(cy), dz = f * Math.cos(cy) + r * Math.sin(cy);
   const len = Math.hypot(dx, dz) || 1;
   dx /= len; dz /= len;
-  const speed = (input.run ? RUN_SPEED : WALK_SPEED) * mag;
+  const speed = (input.run && !p.aiming ? RUN_SPEED : WALK_SPEED) * mag;   // aiming: you walk and strafe
   const res = resolveCircle(world.map, p.x + dx * speed * dt, p.z + dz * speed * dt, 0.4);
   p.x = res.x; p.z = res.z;
-  p.yaw = turnTowards(p.yaw, Math.atan2(dx, dz), 12 * dt);
+  p.yaw = turnTowards(p.yaw, p.aiming ? cy : Math.atan2(dx, dz), 12 * dt);
   p.walkPhase += speed * dt * 1.8;
 }
 
@@ -122,6 +124,7 @@ export function step(world, input, dt) {
     p.cooldown = Math.max(0, p.cooldown - dt);
     if (input.use) tryEnterExit(world);
     if (input.nextWeapon) nextWeapon(p);
+    stepAim(world, input, dt);   // aim mode, reload, recoil, weapon keys (combat.js)
     if (input.attack) attack(world);
     if (input.throwGrenade) throwGrenade(world);
     if (!p.inVehicle) stepPlayerOnFoot(world, input, dt);
@@ -131,6 +134,7 @@ export function step(world, input, dt) {
   stepHeat(world, dt);
   stepHeli(world, dt);
   stepProps(world);
+  stepDebris(world, dt);   // street furniture flying about (debris.js)
   stepCats(world, dt);
   if (world.autoSpawn) stepMissions(world, dt);
   stepPeds(world, dt);

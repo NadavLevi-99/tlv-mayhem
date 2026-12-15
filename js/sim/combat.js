@@ -6,6 +6,9 @@ import { damageVehicle } from './vehicle.js';
 import { damageProp } from './props.js';
 import { damageHeli } from './heli.js';
 import { knockPed } from './ped.js';
+import { GUNS, ZONE_MULT, EYE_Y, REGEN, magOf, falloff, spreadOf, applyRecoil, settleRecoil, castRay, dirOf, assistPick, pedZone, vehicleZone } from './shoot.js';
+import { rayFurniture, shootFurniture, meleeFurniture, blast } from './debris.js';
+import { igniteAt, igniteCone } from './fire.js';
 
 // a tiny freeze on strong hits (the main loop slows time while world.hitStop runs down)
 export function hitStop(world, s) { world.hitStop = Math.max(world.hitStop || 0, s); }
@@ -31,6 +34,7 @@ export const GRENADE = { fuse: 2, flight: 1, speed: 15, radius: 8, dmg: 150 };
 
 export function damagePed(world, ped, amount, byPlayer, fromX, fromZ) {
   if (ped.state === 'dead') return;
+  if (ped.safe) return;   // protected scenery (soldiers, parents with babies): never hurt (sim/ped.js makes them step away)
   ped.hp -= amount;
   if (byPlayer) emit(world, 'hitped', ped.x, ped.z, { kill: ped.hp <= 0 });
   if (ped.hp <= 0) {
@@ -69,14 +73,17 @@ export function damagePed(world, ped, amount, byPlayer, fromX, fromZ) {
   }
 }
 
-export function damagePlayer(world, amount) {
+// fromX/fromZ (optional): where it came from, for the red arrow on the screen
+export function damagePlayer(world, amount, fromX, fromZ) {
   const p = world.player;
   if (p.dead || amount <= 0) return;
   p.hp -= amount;
-  emit(world, 'hurt', p.x, p.z);
+  p.hurtT = world.t;
+  emit(world, 'hurt', p.x, p.z, fromX !== undefined ? { fx: fromX, fz: fromZ, amount } : { amount });
 }
 
 export function nextWeapon(p) {
+  p.reloadT = 0; p.burst = 0;
   let i = ORDER.indexOf(p.weapon);
   for (let n = 0; n < ORDER.length; n++) {
     i = (i + 1) % ORDER.length;
@@ -104,16 +111,25 @@ export function attack(world) {
   p.attackT = world.t;
 
   if (p.weapon === 'rocket') {
+    if (p.reloadT > 0) return;
     p.weapons.rocket--;
-    const yaw = world.camYaw;
+    magOf(p, 'rocket'); p.mag.rocket = 0;
+    let yaw = world.camYaw, pitch = p.aimPitch || 0;
+    // from the hip it finds the helicopter (or whatever is in front); aimed, it goes where you point
+    const tgt = assistPick(world, [p.x, 1.4, p.z], yaw, pitch, p.aiming ? 0.03 : 0, !p.aiming, null, 70);
+    if (tgt && tgt.kind === 'heli') { yaw = tgt.yaw; pitch = tgt.pitch; }
+    else if (tgt && !p.aiming) pitch = Math.max(-0.2, Math.min(0.3, tgt.pitch));
     p.yaw = yaw;
+    const cp = Math.cos(pitch);
     world.projectiles.push({
-      id: world.nextId++, kind: 'rocket', byPlayer: true, x: p.x + Math.sin(yaw) * 1.2, z: p.z + Math.cos(yaw) * 1.2, y: 1.4, t: 0, yaw,
-      vx: Math.sin(yaw) * ROCKET.speed, vz: Math.cos(yaw) * ROCKET.speed,
+      id: world.nextId++, kind: 'rocket', byPlayer: true, x: p.x + Math.sin(yaw) * 1.2, z: p.z + Math.cos(yaw) * 1.2, y: 1.4, t: 0, yaw, pitch,
+      vx: Math.sin(yaw) * ROCKET.speed * cp, vz: Math.cos(yaw) * ROCKET.speed * cp, vy: Math.sin(pitch) * ROCKET.speed,
     });
-    emit(world, 'rocket', p.x, p.z);
+    emit(world, 'rocket', p.x, p.z, { mine: true });
+    applyRecoil(p, 'rocket');
     crime(world, 6, 0);
     if (p.weapons.rocket <= 0) p.weapon = fallback(p);
+    else startReload(world);
     return;
   }
 
@@ -160,94 +176,195 @@ export function attack(world) {
     for (const g of world.props) {
       if (Math.hypot(g.x - p.x, g.z - p.z) <= w.range + 0.4) { p.yaw = angleTo(p.x, p.z, g.x, g.z); damageProp(world, g, w.dmg, true); emit(world, 'crash', g.x, g.z); return; }
     }
+    // a café chair, a bin, a bench, a bus shelter's glass, a melon...
+    if (meleeFurniture(world, p.x, p.z, world.camYaw, w.range + 0.3, p.weapon === 'bat' ? 60 : 20, true)) { emit(world, 'swing', p.x, p.z); return; }
     emit(world, 'swing', p.x, p.z);
     return;
   }
 
-  // guns aim where the camera looks, with a little help; they also work from the driver's seat
+  // guns: magazines, reloads, spread, recoil and a real 3D bullet (sim/shoot.js); they also work from the driver's seat
+  if (p.reloadT > 0) return;
+  if (magOf(p, p.weapon) <= 0) { startReload(world); return; }
   p.weapons[p.weapon]--;
-  if (w.cone) {
-    // shotgun and flamethrower: everything in front of you, inside a cone
-    const yaw0 = world.camYaw, flame = p.weapon === 'flame';
-    const inCone = (ent) => {
-      const d = Math.hypot(ent.x - p.x, ent.z - p.z);
-      if (d > w.range || d < 0.3) return -1;
-      if (Math.abs(wrapAngle(angleTo(p.x, p.z, ent.x, ent.z) - yaw0)) > w.cone + 0.8 / d) return -1;
-      return lineClear(world.map, p.x, p.z, ent.x, ent.z) ? d : -1;
-    };
-    let blasted = false;
-    for (const ped of world.peds) {
-      if (ped.state === 'dead') continue;
-      const d = inCone(ped);
-      if (d < 0) continue;
-      damagePed(world, ped, flame ? w.dmg : w.dmg * (1 - (d / w.range) * 0.7), true, p.x, p.z);
-      if (flame) { if (ped.state !== 'dead') { ped.burnT = 2.5; ped.burnBy = true; } continue; }
-      // the blast throws them backwards, hardest up close
-      const k = 1 - d / w.range, ux = (ped.x - p.x) / d, uz = (ped.z - p.z) / d;
-      knockPed(world, ped, ux * (5 + 11 * k), 3 + 3 * k, uz * (5 + 11 * k));
-      blasted = true;
-    }
-    if (blasted) hitStop(world, 0.05);
-    for (const v of world.vehicles) {
-      if (v.dead || v === p.inVehicle) continue;
-      const d = inCone(v);
-      if (d >= 0) damageVehicle(world, v, flame ? w.dmg * 0.5 : w.dmg * 0.3 * (1 - (d / w.range) * 0.7), true);
-    }
-    for (const g of world.props) {
-      const d = inCone(g);
-      if (d >= 0) damageProp(world, g, flame ? 3 : 999, true);
-    }
-    if (!p.inVehicle) p.yaw = yaw0;
-    if (flame) { emit(world, 'flame', p.x, p.z, { yaw: yaw0 }); crime(world, 0.6, 0); }
-    else {
-      for (const a of [-0.2, 0, 0.2]) world.shots.push({ ax: p.x, az: p.z, bx: p.x + Math.sin(yaw0 + a) * w.range, bz: p.z + Math.cos(yaw0 + a) * w.range, t: world.t });
-      emit(world, 'shotgun', p.x, p.z); crime(world, 5, 0);
-    }
-    if (p.weapons[p.weapon] <= 0) p.weapon = fallback(p);
+  if (GUNS[p.weapon].mag !== Infinity) p.mag[p.weapon]--;
+  p.fireT = world.t;
+  if (w.cone) { fireCone(world, w); }
+  else fireBullet(world, w);
+  applyRecoil(p, p.weapon);
+  if (p.weapons[p.weapon] <= 0) p.weapon = fallback(p);
+  else if (magOf(p, p.weapon) <= 0 && GUNS[p.weapon].mag !== Infinity) startReload(world);
+}
+
+// where your bullets start: chest height, or out of the car window
+function muzzle(world) {
+  const p = world.player, v = p.inVehicle;
+  return [p.x, v ? (v.y || 0) + 1.35 : (p.y || 0) + EYE_Y, p.z];
+}
+
+// shotgun and flamethrower: everything in front of you inside a cone; the shotgun's pellets also mark the walls
+function fireCone(world, w) {
+  const p = world.player;
+  const yaw0 = world.camYaw + (p.recoilY || 0), flame = p.weapon === 'flame';
+  const inCone = (ent) => {
+    const d = Math.hypot(ent.x - p.x, ent.z - p.z);
+    if (d > w.range || d < 0.3) return -1;
+    if (Math.abs(wrapAngle(angleTo(p.x, p.z, ent.x, ent.z) - yaw0)) > w.cone + 0.8 / d) return -1;
+    return lineClear(world.map, p.x, p.z, ent.x, ent.z) ? d : -1;
+  };
+  let blasted = false;
+  for (const ped of world.peds) {
+    if (ped.state === 'dead' || ped.safe || ped.protected || ped.kid || ped.soldier) continue;
+    const d = inCone(ped);
+    if (d < 0) continue;
+    damagePed(world, ped, flame ? w.dmg : w.dmg * (1 - (d / w.range) * 0.7), true, p.x, p.z);
+    if (flame) { if (ped.state !== 'dead') { ped.burnT = 2.5; ped.burnBy = true; } continue; }
+    // the blast throws them backwards, hardest up close
+    const k = 1 - d / w.range, ux = (ped.x - p.x) / d, uz = (ped.z - p.z) / d;
+    knockPed(world, ped, ux * (5 + 11 * k), 3 + 3 * k, uz * (5 + 11 * k));
+    blasted = true;
+  }
+  if (blasted) hitStop(world, 0.05);
+  for (const v of world.vehicles) {
+    if (v.dead || v === p.inVehicle) continue;
+    const d = inCone(v);
+    if (d >= 0) damageVehicle(world, v, flame ? w.dmg * 0.5 : w.dmg * 0.3 * (1 - (d / w.range) * 0.7), true);
+  }
+  for (const g of world.props) {
+    const d = inCone(g);
+    if (d >= 0) damageProp(world, g, flame ? 3 : 999, true);
+  }
+  if (!p.inVehicle) p.yaw = yaw0;
+  if (flame) {
+    emit(world, 'flame', p.x, p.z, { yaw: yaw0 });
+    crime(world, 0.6, 0);
+    igniteCone(world, p.x, p.z, yaw0, w.range, w.cone);
     return;
   }
-  let yaw = world.camYaw, target = null, td = w.range;
-  const consider = (ent, cone, isVehicle) => {
-    const d = Math.hypot(ent.x - p.x, ent.z - p.z);
-    if (d > td || d < 0.3) return;
-    if (Math.abs(wrapAngle(angleTo(p.x, p.z, ent.x, ent.z) - world.camYaw)) > cone + 1 / d) return;
-    if (!lineClear(world.map, p.x, p.z, ent.x, ent.z)) return;
-    td = d; target = { ent, isVehicle };
-  };
-  for (const ped of world.peds) if (ped.state !== 'dead') consider(ped, 0.2, false);
-  for (const v of world.vehicles) if (!v.dead && v !== p.inVehicle) consider(v, 0.15, true);
-  for (const g of world.props) consider(g, 0.12, false);
-  // the helicopter is up in the air: no wall is in the way, and it is easy to aim at from below
-  const h = world.heli;
-  if (h && !target) {
-    const d = Math.hypot(h.x - p.x, h.z - p.z);
-    if (d < w.range + 25 && Math.abs(wrapAngle(angleTo(p.x, p.z, h.x, h.z) - world.camYaw)) < 0.35) target = { ent: h, heli: true };
+  // eight pellets: each one leaves its mark (walls, the street, furniture, loose things), the cone did the hurting
+  const o = muzzle(world), pitch0 = (p.aimPitch || 0) + (p.recoilP || 0), g = GUNS.shotgun;
+  for (let i = 0; i < 8; i++) {
+    const a = world.rng() * Math.PI * 2, s = (p.aiming ? g.aim : g.hip) * 2.6 * Math.sqrt(world.rng());
+    const d = dirOf(yaw0 + Math.cos(a) * s, pitch0 + Math.sin(a) * s);
+    const hit = castRay(world, o, d, w.range * 1.6, p.inVehicle, rayFurniture);
+    if (hit.kind === 'furn' || hit.kind === 'body') shootFurniture(world, hit, d, 30, true);
+    if (hit.kind !== 'ped' && hit.kind !== 'none') impactEvent(world, hit, d, 'shotgun');
+    world.shots.push({ ax: o[0], ay: o[1], az: o[2], bx: hit.x, by: hit.y, bz: hit.z, t: world.t, w: 'shotgun' });
   }
-  let ex, ez;
-  if (target) {
-    yaw = angleTo(p.x, p.z, target.ent.x, target.ent.z);
-    ex = target.ent.x; ez = target.ent.z;
-    if (target.heli) damageHeli(world, w.dmg * 0.6, true);
-    else if (target.isVehicle) damageVehicle(world, target.ent, w.dmg * 0.4, true);
-    else if (target.ent.kind === 'gas') damageProp(world, target.ent, w.dmg, true);
+  emit(world, 'shotgun', p.x, p.z, { yaw: yaw0, pitch: pitch0 });
+  crime(world, 5, 0);
+}
+
+// what a bullet leaves behind: sparks, dust, splinters, a splash, glass; holes in walls and cars
+function impactEvent(world, hit, d, w) {
+  const e = { y: hit.y, mat: hit.mat, kind: hit.kind, dx: d[0], dy: d[1], dz: d[2], w };
+  if (hit.kind === 'wall') { e.nx = hit.nx; e.nz = hit.nz; e.hole = hit.mat !== 'wood' || true; }
+  if (hit.kind === 'vehicle') e.vid = hit.ent.id;
+  emit(world, 'impact', hit.x, hit.z, e);
+}
+
+function fireBullet(world, w) {
+  const p = world.player, wname = p.weapon, g = GUNS[wname], veh = p.inVehicle;
+  const o = muzzle(world);
+  let yaw = world.camYaw + (p.recoilY || 0), pitch = (p.aimPitch || 0) + (p.recoilP || 0);
+  // the help: from the hip it locks on to the nearest thing in front (as always); aiming it only nudges
+  const hip = !p.aiming;
+  const tgt = assistPick(world, o, yaw, pitch, hip ? 0 : p.touchAim ? AIM_ASSIST.touch : AIM_ASSIST.mouse, hip, veh, w.range);
+  if (tgt) { yaw = tgt.yaw; pitch = tgt.pitch; }
+  // spread: blooms while you fire and move, tight when aimed
+  const s = spreadOf(p, wname) * Math.sqrt(world.rng()), a = world.rng() * Math.PI * 2;
+  yaw += (s * Math.cos(a)) / Math.max(0.3, Math.cos(pitch)); pitch += s * Math.sin(a);
+  const d = dirOf(yaw, pitch);
+  const hit = castRay(world, o, d, w.range, veh, rayFurniture);
+  const dist = hit.t, fall = falloff(wname, dist);
+  if (hit.kind === 'ped') {
+    const ped = hit.ent, zone = pedZone(ped, hit.y), dmg = w.dmg * fall * ZONE_MULT[zone];
+    const ux = d[0] / (Math.hypot(d[0], d[2]) || 1), uz = d[2] / (Math.hypot(d[0], d[2]) || 1);
+    const alive = ped.state !== 'dead';
+    damagePed(world, ped, dmg, true, p.x, p.z);
+    if (alive) emit(world, 'bullethit', hit.x, hit.z, { y: hit.y, zone, kill: ped.state === 'dead', id: ped.id, ux, uz });
+    if (zone === 'head' && alive) { emit(world, 'headshot', ped.x, ped.z, { id: ped.id }); hitStop(world, 0.04); }
+    // a kill knocks them over backwards; a hit makes them stagger (a leg shot can drop them)
+    const push = wname === 'pistol' ? 3.5 : wname === 'minigun' ? 5 : 3;
+    if (ped.state === 'dead') { knockPed(world, ped, ux * push, 2.5, uz * push); if (alive) hitStop(world, 0.03); }
+    else if (zone === 'legs' && world.rng() < 0.3) knockPed(world, ped, ux * 2, 1.6, uz * 2);
+    else knockPed(world, ped, ux * 1.4, 0, uz * 1.4);
+  } else if (hit.kind === 'vehicle') {
+    shootVehicle(world, hit, d, w.dmg * fall);
+    impactEvent(world, hit, d, wname);
+  } else if (hit.kind === 'heli') { damageHeli(world, w.dmg * fall * 0.6, true); impactEvent(world, hit, d, wname); }
+  else if (hit.kind === 'gas') { damageProp(world, hit.ent, w.dmg, true); impactEvent(world, hit, d, wname); }
+  else if (hit.kind === 'furn' || hit.kind === 'body') { shootFurniture(world, hit, d, w.dmg * fall, true); impactEvent(world, hit, d, wname); }
+  else if (hit.kind !== 'none') {
+    impactEvent(world, hit, d, wname);
+    if (hit.kind === 'ground') igniteAt(world, hit.x, hit.z, 0.7, 0.35);
+  }
+  if (!veh) p.yaw = yaw;
+  world.shots.push({ ax: o[0], ay: o[1], az: o[2], bx: hit.x, by: hit.y, bz: hit.z, t: world.t, w: wname });
+  emit(world, 'shot', p.x, p.z, { w: wname, yaw, pitch, mine: true });
+  crime(world, wname === 'pistol' ? 4 : wname === 'smg' ? 1.5 : 0.8, 0);
+}
+export const AIM_ASSIST = { mouse: 0.02, touch: 0.06 };
+
+// a bullet in a vehicle: tyres go flat, windows shatter, a hit fuel tank leaks, the body gets holes
+export function shootVehicle(world, hit, d, dmg, byPlayer = true) {
+  const v = hit.ent;
+  const z = vehicleZone(v, hit.lx, hit.ly, hit.lz);
+  if (!v.holes) v.holes = [];
+  if (z.zone !== 'tyre') {
+    v.holes.push([hit.lx, hit.ly - (v.y || 0), hit.lz, hit.axis]);
+    if (v.holes.length > 24) v.holes.shift();
+  }
+  if (v.dead) return z;
+  if (z.zone === 'tyre') {
+    if (!v.flat) v.flat = [0, 0, 0, 0];
+    if (!v.flat[z.i]) { v.flat[z.i] = 1; emit(world, 'tyre', hit.x, hit.z, { id: v.id, i: z.i }); if (byPlayer) crime(world, 1, 3); }
+  } else if (z.zone === 'glass') {
+    if (!v.glass) v.glass = [0, 0, 0, 0];
+    if (!v.glass[z.side]) { v.glass[z.side] = 1; emit(world, 'glass', hit.x, hit.z, { id: v.id, side: z.side, y: hit.y }); }
+  } else if (z.zone === 'fuel' && !v.leak && world.rng() < 0.5) { v.leak = 40; emit(world, 'leak', hit.x, hit.z, { id: v.id }); }
+  damageVehicle(world, v, dmg * 0.4, byPlayer);
+  return z;
+}
+
+// R: put a fresh magazine in (takes the gun's reload time; switching weapons cancels it)
+export function startReload(world) {
+  const p = world.player, g = GUNS[p.weapon];
+  if (!g || g.mag === Infinity || p.reloadT > 0) return false;
+  const have = p.weapons[p.weapon] || 0, loaded = magOf(p, p.weapon);
+  if (loaded >= Math.min(g.mag, have) || have <= loaded) return false;
+  p.reloadT = g.reload * (p.inVehicle ? 1.3 : 1);
+  p.reloadW = p.weapon; p.reloadMax = p.reloadT;
+  emit(world, 'reload', p.x, p.z, { w: p.weapon });
+  return true;
+}
+
+export function selectWeapon(p, w) {
+  if (!ORDER.includes(w) || !has(p, w) || p.weapon === w) return false;
+  p.weapon = w; p.reloadT = 0; p.burst = 0;
+  return true;
+}
+
+// once a step before attacking: aim mode, aim pitch, reloading, recoil settling, weapon keys, health creeping back
+export function stepAim(world, input, dt) {
+  const p = world.player;
+  if (p.dead) { p.aiming = false; p.reloadT = 0; return; }
+  const g = GUNS[p.weapon], tank = p.inVehicle && p.inVehicle.T.tank;
+  p.aimPitch = Math.max(-1.1, Math.min(1.25, Number.isFinite(input.aimPitch) ? input.aimPitch : 0));
+  p.touchAim = !!input.touchAim;
+  p.aiming = !!input.aim && !!g && !tank && !(p.downT > 0) && p.weapon !== 'flame';
+  if (input.weaponSlot) { const w = ORDER[input.weaponSlot - 1]; if (w) selectWeapon(p, w); }
+  if (input.reload) startReload(world);
+  if (p.reloadT > 0) {
+    if (p.reloadW !== p.weapon) p.reloadT = 0;
     else {
-      const ped = target.ent, ux = (ped.x - p.x) / (td || 1), uz = (ped.z - p.z) / (td || 1);
-      damagePed(world, ped, w.dmg, true, p.x, p.z);
-      // a kill knocks them over backwards; a hit makes them stagger
-      const push = p.weapon === 'pistol' ? 3.5 : p.weapon === 'minigun' ? 5 : 3;
-      if (ped.state === 'dead') { knockPed(world, ped, ux * push, 2.5, uz * push); hitStop(world, 0.03); }
-      else knockPed(world, ped, ux * 1.4, 0, uz * 1.4);
+      p.reloadT -= dt;
+      if (p.reloadT <= 0) { p.reloadT = 0; p.mag[p.weapon] = Math.min(GUNS[p.weapon].mag, p.weapons[p.weapon]); emit(world, 'reloaded', p.x, p.z, { w: p.weapon }); }
     }
-  } else {
-    let d = 2;
-    for (; d < w.range; d += 2) if (buildingAt(world.map, p.x + Math.sin(yaw) * d, p.z + Math.cos(yaw) * d)) break;
-    ex = p.x + Math.sin(yaw) * d; ez = p.z + Math.cos(yaw) * d;
   }
-  if (!p.inVehicle) p.yaw = yaw;
-  world.shots.push({ ax: p.x, az: p.z, bx: ex, bz: ez, t: world.t });
-  emit(world, 'shot', p.x, p.z);
-  crime(world, p.weapon === 'pistol' ? 4 : p.weapon === 'smg' ? 1.5 : 0.8, 0);
-  if (p.weapons[p.weapon] <= 0) p.weapon = fallback(p);
+  settleRecoil(p, dt, !!input.attack && !!g);
+  p.spread = g ? spreadOf(p, p.weapon) : 0;
+  // health comes back slowly once nobody has hurt you for a while (falafel still heals more)
+  if (p.hurtT !== undefined && world.t - p.hurtT > REGEN.wait && p.hp < REGEN.upTo) p.hp = Math.min(REGEN.upTo, p.hp + REGEN.rate * dt);
 }
 
 export function throwGrenade(world) {
@@ -270,9 +387,11 @@ export function stepProjectiles(world, dt) {
     g.t += dt;
     if (g.kind === 'rocket') {
       g.x += g.vx * dt; g.z += g.vz * dt;
-      let hit = g.t >= ROCKET.life || !!buildingAt(world.map, g.x, g.z) || g.x < 2 || g.z < 2 || g.x > world.map.w - 2 || g.z > world.map.h - 2;
-      if (!hit) for (const ped of world.peds) if (ped.state !== 'dead' && Math.hypot(ped.x - g.x, ped.z - g.z) < 1) { hit = true; break; }
-      if (!hit) for (const v of world.vehicles) if (v.id !== g.owner && Math.hypot(v.x - g.x, v.z - g.z) < v.T.len / 2 + 0.3) { hit = true; break; }
+      if (g.vy) g.y += g.vy * dt;
+      const wall = buildingAt(world.map, g.x, g.z);
+      let hit = g.t >= ROCKET.life || (!!wall && g.y < (wall.h || 99)) || g.y <= 0.1 || g.x < 2 || g.z < 2 || g.x > world.map.w - 2 || g.z > world.map.h - 2;
+      if (!hit && g.y < 2.4) for (const ped of world.peds) if (ped.state !== 'dead' && Math.hypot(ped.x - g.x, ped.z - g.z) < 1) { hit = true; break; }
+      if (!hit && g.y < 3.2) for (const v of world.vehicles) if (v.id !== g.owner && Math.hypot(v.x - g.x, v.z - g.z) < v.T.len / 2 + 0.3) { hit = true; break; }
       if (!hit) for (const gg of world.props) if (Math.hypot(gg.x - g.x, gg.z - g.z) < 0.8) { hit = true; break; }
       const hh = world.heli;
       if (!hit && hh && g.byPlayer && Math.hypot(hh.x - g.x, hh.z - g.z) < 6) {
@@ -334,12 +453,14 @@ export function explode(world, x, z, radius = GRENADE.radius, byPlayer = false) 
     const d = Math.hypot(g.x - x, g.z - z);
     if (d < radius) damageProp(world, g, 999, byPlayer);
   }
+  blast(world, x, z, radius, byPlayer);   // street furniture flies (debris.js)
+  igniteAt(world, x, z, radius * 0.8, 1);   // spilt fuel catches
   const p = world.player;
   const dp = Math.hypot(p.x - x, p.z - z);
   if (dp < 30) hitStop(world, 0.045);
   if (!p.dead && !p.inVehicle && dp < radius) {
     const k = 1 - dp / radius;
-    damagePlayer(world, GRENADE.dmg * 0.6 * k);
+    damagePlayer(world, GRENADE.dmg * 0.6 * k, x, z);
     // knocked off your feet
     p.downT = 0.5 + k * 0.6;
     p.kvx = ((p.x - x) / (dp || 1)) * (4 + 8 * k); p.kvz = ((p.z - z) / (dp || 1)) * (4 + 8 * k);
@@ -363,6 +484,8 @@ export function stepPickups(world) {
     else if (k.kind === 'grenades') p.weapons.grenades += 5;
     else if (k.kind === 'cash') world.money += k.amount;
     else if (k.kind === 'health') p.hp = Math.min(100, p.hp + 50);
+    // a gun you had run dry of comes loaded again
+    if (GUNS[k.kind] && p.mag && p.mag[k.kind] === 0) p.mag[k.kind] = undefined;
     emit(world, 'pickup', k.x, k.z, { kind: k.kind });
     world.pickups.splice(i, 1);
   }

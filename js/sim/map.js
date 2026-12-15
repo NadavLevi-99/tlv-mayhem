@@ -1,7 +1,7 @@
 // The city: roads, generated buildings, the sea, and the questions the game asks about them.
 import { distPointSeg, angleTo, clamp, makeRng } from './geom.js';
 import { styleBuilding, markLandmarks, planCity, shoreAt } from './plan.js';
-export { shoreAt, zoneAt, ZONES } from './plan.js';
+export { shoreAt, zoneAt, ZONES, coastSurface, shopNear } from './plan.js';
 
 const CELL = 50, PAD = 30;
 const key = (cx, cz) => cx * 4096 + cz;
@@ -57,11 +57,14 @@ export function buildMap(json) {
     return (map.nodes.get(p[0].toFixed(1) + ',' + p[1].toFixed(1)) || []).filter((l) => !(l.road === road && l.i === i));
   };
   if (json.origin && Number.isFinite(json.origin.lat) && Number.isFinite(json.origin.lon)) map.origin = json.origin;
+  // what the shore is, north to south: [[zStart, 'beach' | 'port' | 'park' | 'rocks']] (see shoreAt in plan.js)
+  if (Array.isArray(json.shore)) map.shore = json.shore.filter((q) => Array.isArray(q) && Number.isFinite(q[0]) && typeof q[1] === 'string');
   markLandmarks(map, addBuilding, 'new');
   generateStalls(map, makeRng(5));
-  if (Array.isArray(json.buildings) && json.buildings.length > 50) { realBuildings(map, json.buildings); markLandmarks(map, addBuilding, 'osm'); } else generateBuildings(map);
-  generateTrees(map, makeRng(11));
-  generatePromenade(map, makeRng(13));
+  if (Array.isArray(json.buildings) && json.buildings.length > 50) { realBuildings(map, json.buildings, json.addrStreets); markLandmarks(map, addBuilding, 'osm'); } else generateBuildings(map);
+  // the surveyed street trees when the map has them (realcity), else trees made up along the pavements
+  if (Array.isArray(json.trees) && json.trees.length > 30) realTrees(map, json.trees, json.treeKinds);
+  else { generateTrees(map, makeRng(11)); generatePromenade(map, makeRng(13)); }
   planCity(map, json, addBuilding);
   const spots = (Array.isArray(json.hospitals) ? json.hospitals : [])
     .filter((h) => Array.isArray(h) && Number.isFinite(h[0]) && Number.isFinite(h[1]));
@@ -249,6 +252,30 @@ function generateTrees(map, rng) {
   }
 }
 
+// The real trees (Tel Aviv-Yafo municipality survey): flat [x, z, kind, ...], kind 0 tree, 1 palm, 2 ficus, 3 pine.
+// Trees standing in a street or inside a building (the map's streets are a little wider than some real ones) are left out.
+function realTrees(map, flat, kinds) {
+  const names = Array.isArray(kinds) && kinds.length ? kinds : ['tree', 'palm', 'ficus', 'pine'];
+  const hash = (a, b) => { const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453; return v - Math.floor(v); };
+  for (let i = 0; i + 2 < flat.length; i += 3) {
+    let x = flat[i], z = flat[i + 1];
+    const kind = names[flat[i + 2]] || 'tree';
+    if (!(x > 4 && z > 4 && x < map.w - 4 && z < map.h - 4) || x < coastAt(map, z) + 3) continue;
+    if (onRoad(map, x, z, 0.6)) {
+      // a street tree standing where the game's (wider) street is: move it back onto the pavement's edge
+      const n = nearestRoad(map, x, z);
+      if (!n || n.d > n.road.width / 2 + 2) continue;
+      const ux = n.d > 0.01 ? (x - n.x) / n.d : Math.cos(n.dir), uz = n.d > 0.01 ? (z - n.z) / n.d : -Math.sin(n.dir), o = n.road.width / 2 + 1.1;
+      x = n.x + ux * o; z = n.z + uz * o;
+      if (onRoad(map, x, z, 0.6)) continue;
+    }
+    if (buildingAt(map, x, z, 0.5)) continue;
+    const r = hash(x, z);
+    const h = kind === 'palm' ? 7 + r * 5 : kind === 'ficus' ? 7 + r * 3 : kind === 'pine' ? 8 + r * 5 : 4.5 + r * 3;
+    addBuilding(map, { x, z, w: 0.5, d: 0.5, h, rot: 0, c: 1, s: 0, rad: 0.36, tint: Math.floor(hash(z, x) * 3), tree: true, kind });
+  }
+}
+
 const BOULEVARD = /Rothschild|Sderot|Ben Gurion|Chen|Nordau|Ben Zion|Boulevard|Avenue/i;
 
 function footprintFree(map, x, z, w, d, rot, margin = 1.5) {
@@ -262,18 +289,31 @@ function footprintFree(map, x, z, w, d, rot, margin = 1.5) {
   return true;
 }
 
-// Market stalls along the Carmel Market street.
+// Market stalls. Shuk HaCarmel: dense stalls on both sides of the narrow market street, each with its goods (fruit,
+// vegetables, spices, sweets, nuts, fish, bread, clothes...) under an awning. Nahalat Binyamin: the arts-and-crafts fair's
+// white-canopy tables. Older map files without the pedestrian market street: stalls along any Carmel street.
+const CARMEL_GOODS = ['fruit', 'veg', 'fruit', 'spices', 'sweets', 'veg', 'nuts', 'clothes', 'fish', 'bread', 'fruit', 'flowers', 'veg', 'sweets', 'clothes', 'nuts'];
 function generateStalls(map, rng) {
-  for (const s of map.segs) {
-    if (!/Carmel/i.test(s.road.name)) continue;
-    const len = Math.hypot(s.bx - s.ax, s.bz - s.az);
-    const dirx = (s.bx - s.ax) / len, dirz = (s.bz - s.az) / len;
-    const rot = Math.atan2(dirx, dirz), off = s.road.width / 2 + 1.3;
-    for (const side of [1, -1]) {
-      for (let pos = 2.5; pos < len - 2; pos += 4.2) {
-        const x = s.ax + dirx * pos + dirz * off * side, z = s.az + dirz * pos - dirx * off * side;
-        if (!footprintFree(map, x, z, 1.6, 3, rot, 0.2)) continue;
-        addBuilding(map, { x, z, w: 1.6, d: 3, h: 2.6, rot, c: Math.cos(rot), s: Math.sin(rot), rad: 1.7, tint: Math.floor(rng() * 6), face: -side, stall: true });
+  const market = map.roads.filter((r) => /^HaCarmel$/i.test(r.name) && r.width <= 6);
+  const craft = map.roads.filter((r) => /^Nahalat Binyamin$/i.test(r.name) && r.width <= 6);
+  const lists = market.length ? [[market, 'carmel', 2.5, 1.15]] : [[map.roads.filter((r) => /Carmel/i.test(r.name)), 'carmel', 4.2, 1.3]];
+  if (craft.length) lists.push([craft, 'craft', 3.6, 0.9]);
+  for (const [roads, kind, step, gap] of lists) {
+    for (const s of map.segs) {
+      if (!roads.includes(s.road)) continue;
+      // the fair is on the northern half of Nahalat Binyamin only
+      if (kind === 'craft' && (s.az > s.road.pts[0][1] + 260)) continue;
+      const len = Math.hypot(s.bx - s.ax, s.bz - s.az);
+      const dirx = (s.bx - s.ax) / len, dirz = (s.bz - s.az) / len;
+      const rot = Math.atan2(dirx, dirz), off = s.road.width / 2 + gap;
+      for (const side of [1, -1]) {
+        for (let pos = 1.6; pos < len - 1.4; pos += step) {
+          const x = s.ax + dirx * pos + dirz * off * side, z = s.az + dirz * pos - dirx * off * side;
+          const w = kind === 'craft' ? 1.2 : 1.6, d = kind === 'craft' ? 2.6 : 2.3;
+          if (!footprintFree(map, x, z, w, d, rot, 0.15)) continue;
+          const goods = kind === 'craft' ? 'craft' : CARMEL_GOODS[Math.floor(rng() * CARMEL_GOODS.length)];
+          addBuilding(map, { x, z, w, d, h: 2.6, rot, c: Math.cos(rot), s: Math.sin(rot), rad: Math.hypot(w, d) / 2, tint: Math.floor(rng() * 6), face: -side, stall: true, goods, market: kind, cover: s.road.width / 2 + gap });
+        }
       }
     }
   }
@@ -332,12 +372,13 @@ function generateBuildings(map) {
 }
 
 // The real buildings from OpenStreetMap, each a rotated box: [x, z, w, d, rot, height (0 = unknown), kind (1 hotel, 2 house of prayer)].
-function realBuildings(map, list) {
+function realBuildings(map, list, streets) {
   const hash = (a, b) => { const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453; return v - Math.floor(v); };
   // tallest first: a tower standing on a wide low base (Shalom, Azrieli) must not be dropped for its base
   list = list.filter((r) => Array.isArray(r) && r.length >= 6 && r.slice(0, 6).every(Number.isFinite)).sort((a, b) => b[5] - a[5]);
   for (const r of list) {
     let [x, z, w, d, rot, h, kind] = r;
+    const info = r[7] | 0;
     if (x < 6 || z < 6 || x > map.w - 6 || z > map.h - 6 || x < coastAt(map, z) + 4) continue;
     if (buildingAt(map, x, z, 1)) continue;   // a landmark or market stall is already there
     // the game's streets are a little wider than some real ones: shrink a building that sticks out into one
@@ -372,6 +413,10 @@ function realBuildings(map, list) {
     }
     const b = { x, z, w, d, h: known ? h : 0, rot, c, s: sn, rad: Math.hypot(w, d) / 2, tint: Math.floor(hash(z, x) * 6), style: 0, face, real: true };
     if (n) { b.road = n.road; b.roadD = n.d; }
+    // surveyed by the municipality: real pilotis (columns) and the era it was built in (0 unknown, 1 before 1948,
+    // 2 1948-79, 3 1980-99, 4 from 2000); and its house number with the street name for the blue plate
+    if (info & 16) { b.surveyed = true; b.pilotisReal = !!(info & 1); b.era = (info >> 1) & 7; }
+    if (r[8] !== undefined && r[8] !== 0 && streets && streets[r[9]]) { b.num = String(r[8]); b.street = streets[r[9]]; }
     styleBuilding(map, b, kind | 0, known);   // neighbourhood style, typical height when unknown, pilotis, roof
     addBuilding(map, b);
   }

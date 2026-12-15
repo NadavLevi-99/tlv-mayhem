@@ -6,7 +6,7 @@ import { features } from '../sim/surface.js';
 import { SURFACES } from '../sim/surface.js';
 import { damageBody, looseBumper } from './models.js';
 
-const SKIDS = 700;   // skid mark pieces kept (oldest are reused)
+const SKIDS = 1400;   // skid mark pieces kept (oldest are reused): they stay on the road a good while
 
 function buildFeatures(map) {
   const pos = [], col = [];
@@ -177,6 +177,43 @@ export function createDriveFx(scene, map, puff) {
     }
   }
 
+  // speed lines: thin streaks of air hanging in the world just ahead and to the sides; the car rushes past them.
+  // They show from about 70 km/h and thicken with speed and nitro. One instanced mesh.
+  const NS = 44;
+  const stMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, fog: false });
+  const streak = new THREE.InstancedMesh(new THREE.BoxGeometry(0.06, 0.06, 1), stMat, NS);
+  streak.frustumCulled = false; streak.count = 0;
+  streak.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  scene.add(streak);
+  const st = Array.from({ length: NS }, () => ({ x: 0, y: 0, z: 0, live: false }));
+  const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(), _e = new THREE.Euler();
+  function streaks(v, cam, dt) {
+    if (!v) { stMat.opacity = 0; streak.count = 0; return; }
+    const spd = !v.dead ? Math.hypot(v.speed, v.slip || 0) : 0;
+    const k = Math.max(0, Math.min(1, (spd - 19) / 20)) + (v && v.boosting ? 0.35 : 0) + (v && v.draft > 0.5 ? 0.2 : 0);
+    stMat.opacity += (Math.min(0.55, k * 0.5) - stMat.opacity) * Math.min(1, dt * 4);
+    if (stMat.opacity < 0.02) { streak.count = 0; return; }
+    const s = Math.sin(v.yaw), c = Math.cos(v.yaw);
+    const vx = s * v.speed - c * (v.slip || 0), vz = c * v.speed + s * (v.slip || 0);
+    _e.set(0, Math.atan2(vx, vz), 0); _q.setFromEuler(_e);
+    const len = Math.min(5, 0.6 + spd * 0.09) * (v.boosting ? 1.4 : 1);
+    let n = 0;
+    for (const q of st) {
+      const ax = q.x - cam.x, az = q.z - cam.z, along = ax * s + az * c;
+      if (!q.live || along < -2 || along > 45 || Math.abs(ax * c - az * s) > 12) {
+        // a fresh one out ahead, round the edge of the view
+        const a = Math.random() * Math.PI * 2, r = 2.2 + Math.random() * 4.5, d = 14 + Math.random() * 28;
+        q.x = v.x + s * d - c * Math.cos(a) * r; q.z = v.z + c * d + s * Math.cos(a) * r; q.y = Math.max(0.25, 1.5 + Math.sin(a) * r * 0.6); q.live = true;
+      }
+      _p.set(q.x, q.y, q.z);
+      _m.compose(_p, _q, _s.set(1, 1, len));
+      streak.setMatrixAt(n++, _m);
+      if (n >= Math.round(NS * Math.min(1, 0.4 + k))) break;
+    }
+    streak.count = n;
+    streak.instanceMatrix.needsUpdate = true;
+  }
+
   // things that happen to the driving: sparks off walls, dust on landing
   function events(world) {
     for (const ev of world.events) {
@@ -187,5 +224,5 @@ export function createDriveFx(scene, map, puff) {
     if (skDirty) { skGeo.attributes.position.needsUpdate = true; skDirty = false; }
   }
 
-  return { vehicle, events };
+  return { vehicle, events, streaks };
 }

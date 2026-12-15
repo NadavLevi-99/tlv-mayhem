@@ -1,6 +1,6 @@
 // Text and the minimap on top of the 3D view.
 import { heatLevel, comboMult } from './sim/score.js';
-import { nearestRoad, segsNear, zoneAt, ZONES } from './sim/map.js';
+import { nearestRoad, segsNear, zoneAt, ZONES, shopNear } from './sim/map.js';
 import { createIsraelHud } from './israelhud.js';
 import { t } from './lang.js';
 import { createDash } from './dash.js';
@@ -115,7 +115,14 @@ export function createHud(doc = document) {
       const named = n && n.d < 30 && n.road.name && !/^\d+$/.test(n.road.name);
       const street = named ? n.road.name + (n.road.nameHe && n.road.nameHe !== n.road.name ? ' · \u2067' + n.road.nameHe + '\u2069' : '') : '';
       const zone = world.map.origin ? ZONES[zoneAt(world.map, p.x, p.z)] : null;   // the neighbourhood you are in
-      set('street', street + (zone ? (street ? '  —  ' : '') + t(zone[0], zone[1]) : ''));
+      // at a shop's door: its real name; in a famous place: the place's name (sim/places.js map.places)
+      const shop = !p.inVehicle && shopNear(world.map, p.x, p.z, 2.6);
+      const shopName = shop && (shop.name || shop.nameHe) ? '\u2067' + (shop.nameHe && shop.name ? shop.nameHe + ' · ' + shop.name : shop.nameHe || shop.name) + '\u2069' : '';
+      let place = null;
+      let pd = 1;
+      for (const q of world.map.places || []) { const d = q.r > 0 ? Math.hypot(q.x - p.x, q.z - p.z) / q.r : 2; if (d < pd) { pd = d; place = q; } }
+      const where = place ? t(place.name, place.nameHe) : zone ? t(zone[0], zone[1]) : '';
+      set('street', (shopName ? shopName + '  —  ' : '') + street + (where ? (street ? '  —  ' : '') + where : ''));
     }
     isr.update(world, touch);
     if (tNow - mapT > 120) { mapT = tNow; drawMap(world, camYaw); }

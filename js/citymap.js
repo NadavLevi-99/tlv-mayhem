@@ -21,7 +21,13 @@ export function createCityMap(doc, map, opts = {}) {
   close.className = 'x'; close.textContent = '✕';
   const help = doc.createElement('div');
   help.className = 'help';
-  root.append(cv, close, help);
+  // a toggle for the bike network layer (sim/places.js map.bikePaths), drawn in green
+  const bikes = doc.createElement('button');
+  bikes.className = 'bikes'; bikes.textContent = t('Bike paths', 'שבילי אופניים');
+  bikes.style.cssText = 'position:absolute;left:10px;top:10px;padding:6px 10px;font:bold 13px sans-serif;border-radius:6px;border:0;background:#fff;color:#2e7d32';
+  let showBikes = false;
+  bikes.onclick = (e) => { e.stopPropagation(); showBikes = !showBikes; bikes.style.background = showBikes ? '#2e7d32' : '#fff'; bikes.style.color = showBikes ? '#fff' : '#2e7d32'; dirty = true; draw(); };
+  root.append(cv, close, help, bikes);
   doc.body.appendChild(root);
   const g = cv.getContext('2d');
   let world = null, base = null, labels = null, dirty = false;
@@ -105,6 +111,10 @@ export function createCityMap(doc, map, opts = {}) {
     g.fillStyle = '#8ec5e6'; g.fillRect(0, 0, W, H);
     g.imageSmoothingEnabled = true;
     g.drawImage(base, sx(0), sy(0), map.w * view.s, map.h * view.s);
+    if (showBikes) {
+      g.strokeStyle = '#2e9d3a'; g.lineWidth = Math.max(2, view.s * 3); g.lineCap = 'round';
+      for (const bp of map.bikePaths || []) { g.beginPath(); bp.pts.forEach((q, i) => (i ? g.lineTo(sx(q[0]), sy(q[1])) : g.moveTo(sx(q[0]), sy(q[1])))); g.stroke(); }
+    }
     g.textAlign = 'center'; g.textBaseline = 'middle';
     const he = t('en', 'he') === 'he';
     const label = (text, x, y, font, fill, stroke = 'rgba(255,255,255,.85)') => {

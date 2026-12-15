@@ -2,6 +2,8 @@
 import { createCarSound } from './carsound.js';
 import { createRadio } from './radio.js';
 export function createAudio() {
+  let echo = null;
+  const rate = {};
   let ctx = null, master = null, noise = null, engine = null, siren = null, muted = false, car = null, radio = null, radioOut = null;
   const vol = { sfx: 1, music: 1 };   // set from the settings menu (ui/menu.js)
 
@@ -30,6 +32,10 @@ export function createAudio() {
     siren.osc.connect(siren.gain).connect(master);
     siren.osc.start(); siren.lfo.start();
     car = createCarSound(ctx, master, noise);
+    // the street echo: gunshots bounce off the buildings (a short feedback delay, darker each time)
+    echo = { inp: ctx.createGain(), d: ctx.createDelay(1), fb: ctx.createGain(), lp: ctx.createBiquadFilter() };
+    echo.inp.gain.value = 0.35; echo.d.delayTime.value = 0.17; echo.fb.gain.value = 0.38; echo.lp.type = 'lowpass'; echo.lp.frequency.value = 1500;
+    echo.inp.connect(echo.d); echo.d.connect(echo.lp); echo.lp.connect(echo.fb); echo.fb.connect(echo.d); echo.lp.connect(master);
     radioOut = ctx.createGain(); radioOut.gain.value = 0.5 * vol.music; radioOut.connect(ctx.destination);   // the radio's own volume (settings menu)
     radio = createRadio(ctx, radioOut, noise);
   }
@@ -52,11 +58,37 @@ export function createAudio() {
     o.start(t); o.stop(t + dur + 0.02);
   }
 
+  // gun sounds: a noise crack and a tonal thump that also feed the street echo
+  function gburst(vol, dur, type, freq, q = 1, delay = 0) {
+    if (vol < 0.005) return;
+    const src = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain(), t = ctx.currentTime + delay;
+    src.buffer = noise; src.loop = true; f.type = type; f.frequency.value = freq; f.Q.value = q;
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    src.connect(f).connect(g); g.connect(master); if (echo) g.connect(echo.inp);
+    src.start(t, Math.random()); src.stop(t + dur + 0.02);
+  }
+  function gtone(vol, dur, f0, f1, type = 'sine', delay = 0) {
+    const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + delay;
+    o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(g); g.connect(master); if (echo) g.connect(echo.inp);
+    o.start(t); o.stop(t + dur + 0.02);
+  }
+  const GUN = {
+    // crack (bright noise), body (low noise), thump (pitch drop), and a mechanical click
+    pistol: () => { gburst(0.75, 0.07, 'highpass', 1800); gburst(0.7, 0.16, 'lowpass', 900, 0.8); gtone(0.6, 0.11, 230, 55, 'square'); burst(0.1, 0.02, 'bandpass', 4200, 4, 0.05); },
+    smg: () => { gburst(0.55, 0.05, 'highpass', 2400); gburst(0.4, 0.08, 'lowpass', 1300); gtone(0.35, 0.06, 320, 90, 'square'); },
+    minigun: () => { gburst(0.4, 0.04, 'highpass', 2000); gtone(0.3, 0.05, 260, 80, 'sawtooth'); tone(0.05, 0.05, 900 + Math.random() * 60, 880, 'sawtooth'); },
+    shotgun: () => { gburst(1.0, 0.09, 'highpass', 1200); gburst(1.2, 0.35, 'lowpass', 700, 0.7); gtone(0.9, 0.22, 140, 38, 'square'); burst(0.2, 0.05, 'bandpass', 1800, 3, 0.4); burst(0.25, 0.05, 'bandpass', 900, 3, 0.52); },
+  };
+
   // `dist` = how far away it happened, in metres
   function play(type, dist = 0, ev = null) {
     if (!ctx || muted || ctx.state !== 'running') return;
     const v = Math.max(0, 1 - dist / 90) ** 2;
     if (v < 0.02) return;
+    // many little bumps at once (a blast scattering a café): a few of them are enough
+    if (type === 'thunk' || type === 'impact' || type === 'furnbreak') { const k = type + 'T'; if (ctx.currentTime - (rate[k] || 0) < (type === 'thunk' ? 0.06 : 0.03)) return; rate[k] = ctx.currentTime; }
     switch (type) {
       case 'explosion':
         // a crack, a deep boom, and a long low rumble with debris rattling down
@@ -64,8 +96,46 @@ export function createAudio() {
         tone(0.55 * v, 1.8, 48, 22, 'sine', 0.05); burst(0.45 * v, 2.2, 'lowpass', 140, 0.5);
         burst(0.12 * v, 0.5, 'bandpass', 2600, 3, 0.35);
         break;
-      case 'shot': burst(0.5 * v, 0.09, 'highpass', 1400); tone(0.3 * v, 0.07, 500, 120, 'square'); break;
-      case 'copshot': burst(0.35 * v, 0.09, 'highpass', 1000); break;
+      case 'shot': if (ev && ev.mine && GUN[ev.w]) GUN[ev.w](); else { burst(0.5 * v, 0.09, 'highpass', 1400); tone(0.3 * v, 0.07, 500, 120, 'square'); } break;
+      case 'copshot': gburst(0.45 * v, 0.06, 'highpass', 1500); gburst(0.4 * v, 0.14, 'lowpass', 800); gtone(0.3 * v, 0.09, 200, 60, 'square'); break;
+      case 'whiz': tone(0.12, 0.12, 2400, 900, 'sine'); burst(0.08, 0.1, 'bandpass', 3000, 2); break;   // a bullet flying past your ear
+      case 'reload': burst(0.25, 0.04, 'bandpass', 2500, 3); burst(0.2, 0.05, 'bandpass', 1500, 3, 0.18); break;
+      case 'reloaded': burst(0.3, 0.04, 'bandpass', 2000, 4); tone(0.12, 0.04, 900, 600, 'square', 0.06); break;
+      case 'headshot': tone(0.25, 0.08, 1500, 1300, 'triangle'); tone(0.15, 0.12, 2200, 2000, 'triangle', 0.05); break;
+      case 'bullethit': if (dist < 70) { tone(0.25 * v, 0.06, 180, 70); burst(0.18 * v, 0.05, 'lowpass', 900); } break;
+      case 'impact': {
+        if (dist > 45) break;
+        const m = ev && ev.mat, k = v * 0.8;
+        if (m === 'metal') { tone(0.18 * k, 0.12 + Math.random() * 0.1, 1800 + Math.random() * 1800, 1200 + Math.random() * 800, 'sine'); burst(0.12 * k, 0.04, 'highpass', 3000); }   // ricochet ping
+        else if (m === 'water') burst(0.25 * k, 0.25, 'bandpass', 1200, 0.8);
+        else if (m === 'glass') for (let i = 0; i < 3; i++) tone(0.06 * k, 0.07, 3000 + Math.random() * 2500, 2200, 'triangle', Math.random() * 0.08);
+        else if (m === 'wood') { tone(0.2 * k, 0.06, 400, 200, 'triangle'); burst(0.12 * k, 0.05, 'bandpass', 900, 2); }
+        else burst(0.18 * k, 0.06, 'bandpass', 1400 + Math.random() * 600, 1.5);
+        break;
+      }
+      case 'tyre': burst(0.6 * v, 0.06, 'lowpass', 700); burst(0.25 * v, 0.9, 'highpass', 3500); break;   // pop, then the air hissing out
+      case 'leak': burst(0.12 * v, 0.4, 'bandpass', 600, 3); break;
+      case 'hiss': burst(0.16 * v, 0.7, 'highpass', 2200, 0.5); burst(0.1 * v, 0.7, 'lowpass', 300); break;      // the water column
+      case 'geyser': burst(0.6 * v, 0.3, 'lowpass', 500); tone(0.4 * v, 0.15, 700, 200, 'square'); burst(0.3 * v, 1.2, 'highpass', 2000); break;
+      case 'fuelfire': burst(0.35 * v, 0.5, 'lowpass', 500); break;
+      case 'squash': burst(0.3 * v, 0.12, 'lowpass', 600); tone(0.2 * v, 0.1, 160, 60); break;
+      case 'furnbreak': {
+        const snd = ev && ev.snd;
+        if (snd === 'clang') { for (const f of [310, 470, 620]) tone(0.16 * v, 1.1, f, f * 0.98, 'triangle'); burst(0.35 * v, 0.2, 'bandpass', 900, 1); }   // a metal pole going down
+        else if (snd === 'shatter') { burst(0.5 * v, 0.3, 'highpass', 2500); for (let i = 0; i < 10; i++) tone(0.07 * v, 0.08, 2500 + Math.random() * 3500, 1800, 'triangle', Math.random() * 0.45); }
+        else if (snd === 'wood') { tone(0.4 * v, 0.12, 180, 70, 'triangle'); burst(0.35 * v, 0.15, 'bandpass', 700, 1.2); burst(0.2 * v, 0.08, 'bandpass', 1600, 2, 0.08); }
+        else { for (let i = 0; i < 4; i++) { burst(0.16 * v, 0.05, 'bandpass', 900 + Math.random() * 1800, 3, i * 0.06); tone(0.08 * v, 0.05, 500 + Math.random() * 500, 250, 'square', i * 0.06); } }   // clatter
+        break;
+      }
+      case 'furnglass': burst(0.45 * v, 0.25, 'highpass', 2600); for (let i = 0; i < 8; i++) tone(0.07 * v, 0.08, 2600 + Math.random() * 3200, 1900, 'triangle', Math.random() * 0.35); break;
+      case 'thunk': {
+        const m = ev && ev.mat, k = Math.min(1, ((ev && ev.hard) || 4) / 10) * v;
+        if (m === 'metal') tone(0.14 * k, 0.25, 500 + Math.random() * 300, 420, 'triangle');
+        else if (m === 'glass') tone(0.06 * k, 0.06, 3200 + Math.random() * 2000, 2400, 'triangle');
+        else if (m === 'fruit') tone(0.15 * k, 0.07, 150, 80);
+        else { tone(0.15 * k, 0.07, 220, 110); burst(0.08 * k, 0.04, 'bandpass', 1000, 2); }
+        break;
+      }
       case 'punch': tone(0.6 * v, 0.09, 170, 50); burst(0.35 * v, 0.06, 'lowpass', 1100); burst(0.15 * v, 0.03, 'highpass', 2500); break;
       case 'whack': tone(0.85 * v, 0.16, 140, 38); burst(0.55 * v, 0.12, 'lowpass', 800); burst(0.3 * v, 0.05, 'bandpass', 1800, 1.5); tone(0.3 * v, 0.06, 900, 300, 'square'); break;
       case 'thud': tone(0.45 * v, 0.14, 90, 35); burst(0.3 * v, 0.12, 'lowpass', 300); break;
@@ -84,7 +154,11 @@ export function createAudio() {
       }
       case 'honk': {
         // somebody else leaning on their horn, often twice
-        const f = [[392, 494], [349, 440], [440, 554]][(ev && ev.kind) || 0], big = ev && ev.big ? 0.6 : 1;
+        if (ev && ev.kind === 3) {   // a bicycle or scooter bell
+          tone(0.1 * v, 0.25, 2100, 2100, 'triangle'); tone(0.08 * v, 0.3, 2600, 2600, 'triangle', 0.12);
+          break;
+        }
+        const f = [[392, 494], [349, 440], [440, 554]][((ev && ev.kind) || 0) % 3], big = ev && ev.big ? 0.6 : 1;
         const n = ev && ev.angry ? 2 : 1;
         for (let i = 0; i < n; i++) { tone(0.12 * v, 0.22, f[0] * big, f[0] * big, 'square', i * 0.3); tone(0.1 * v, 0.22, f[1] * big, f[1] * big, 'square', i * 0.3); }
         break;
@@ -97,7 +171,7 @@ export function createAudio() {
       case 'pickup': tone(0.25, 0.08, 660, 660, 'square'); tone(0.25, 0.1, 990, 990, 'square', 0.08); break;
       case 'door': burst(0.25 * v, 0.07, 'lowpass', 500); break;
       case 'rocket': burst(0.5, 0.5, 'bandpass', 700, 0.8); tone(0.3, 0.4, 300, 90, 'sawtooth'); break;
-      case 'shotgun': burst(0.8, 0.22, 'lowpass', 1200); tone(0.4, 0.12, 220, 60, 'square'); break;
+      case 'shotgun': GUN.shotgun(); break;
       case 'flame': burst(0.12, 0.12, 'bandpass', 500, 0.6); break;
       case 'rotor': burst(0.22 * v, 0.07, 'lowpass', 260); break;
       case 'helidown': tone(0.6, 1.4, 500, 40, 'sawtooth'); burst(1.2, 1.5, 'lowpass', 400); break;

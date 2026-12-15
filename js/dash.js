@@ -1,6 +1,6 @@
 // The dashboard dial while you drive: speed needle, digital km/h, gear, a rev ring with the red line,
 // nitro, a little damage picture of the car, and how far the satnav route still goes.
-import { ENGINES } from './sim/vehicle.js';
+import { ENGINES, topSpeed } from './sim/vehicle.js';
 import { t } from './lang.js';
 
 export function createDash(doc, parent) {
@@ -11,15 +11,38 @@ export function createDash(doc, parent) {
   parent.appendChild(cv);
   const g = cv.getContext('2d');
   let lastT = 0, lastKey = '';
+  // pop-up words for the small driving joys: close shaves, drifts, air time, slipstream (events from sim/vehicle.js)
+  const pop = doc.createElement('div');
+  pop.id = 'drivepop';
+  Object.assign(pop.style, { position: 'fixed', left: '50%', top: '22%', transform: 'translateX(-50%)', font: '900 26px system-ui, sans-serif',
+    color: '#ffe14a', textShadow: '0 2px 0 #000, 0 0 12px rgba(0,0,0,.6)', pointerEvents: 'none', opacity: '0', transition: 'opacity .25s, transform .25s', whiteSpace: 'nowrap', zIndex: 5 });
+  doc.body.appendChild(pop);
+  let popUntil = 0;
+  function say(text, color, ms = 1300) {
+    pop.textContent = text; pop.style.color = color; pop.style.opacity = '1'; pop.style.transform = 'translateX(-50%) scale(1.12)';
+    setTimeout(() => { pop.style.transform = 'translateX(-50%) scale(1)'; }, 120);
+    popUntil = performance.now() + ms;
+  }
+  function joys(world, v, now) {
+    for (const e of world.events) {
+      if (e.type === 'nearmiss') say(t('CLOSE SHAVE! +', 'על חוט השערה! +') + e.pts, '#ffe14a');
+      else if (e.type === 'driftdone') say(t('DRIFT ', 'דריפט ') + e.secs.toFixed(1) + t('s +', ' שנ׳ +') + e.pts, '#7fe0ff', 1600);
+      else if (e.type === 'airtime') say(t('AIR ', 'באוויר ') + e.secs.toFixed(1) + t('s +', ' שנ׳ +') + e.pts, '#9dff7a', 1600);
+      else if (e.type === 'slipstream') say(t('SLIPSTREAM ››', 'רוח גבית ››'), '#c9d6ff', 1000);
+    }
+    if (v && v.driftRun > 0.6 && v.drifting) { pop.textContent = t('DRIFT ', 'דריפט ') + v.driftRun.toFixed(1); pop.style.color = '#7fe0ff'; pop.style.opacity = '1'; popUntil = now + 500; }
+    if (now > popUntil && pop.style.opacity !== '0') pop.style.opacity = '0';
+  }
   const A0 = Math.PI * 0.75, A1 = Math.PI * 2.25;   // the dial runs from bottom-left round to bottom-right
 
   function draw(world, now) {
     const v = world.player.inVehicle;
+    joys(world, v, now);
     if (!v || now - lastT < 50) return;
     lastT = now;
     const E = ENGINES[v.type] || ENGINES.car;
     const kmh = Math.round(Math.hypot(v.speed, v.slip || 0) * 3.6);
-    const top = Math.max(60, Math.ceil((v.T.maxSpeed * 1.45 * 3.6) / 20) * 20);
+    const top = Math.max(60, Math.ceil((topSpeed(v) * 1.3 * 3.6) / 20) * 20);
     const rpm = Math.max(0, Math.min(1, v.rpm || 0));
     const gear = v.gear < 0 ? 'R' : Math.abs(v.speed) < 0.3 && !(v.rpm > 0.3) ? 'N' : E.gears ? String(v.gear) : 'D';
     const hp = Math.max(0, v.hp / v.T.hp), d = v.dmg || {};

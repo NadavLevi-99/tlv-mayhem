@@ -4,6 +4,8 @@ import { spawnVehicle } from './vehicle.js';
 import { offLimits } from './surface.js';
 import { spawnPed, PED_CAP, pavementOffset } from './ped.js';
 import { spawnProps } from './props.js';
+import { placeAt, pickFrom, mixFor } from './folk.js';
+import { packedHere } from './folklife.js';
 
 // walkers stop appearing a little below the hard limit, leaving room for drivers who jump out and for police on foot
 export const CAPS = { peds: 46, vehicles: 40, civilVehicles: 32, weaponPickups: 6 };
@@ -12,11 +14,11 @@ const FAR = 220;
 function pickType(rng, roadWidth) {
   const r = rng();
   if (r > 0.985 && roadWidth >= 10) return 'tank';   // now and then the army leaves one lying around
-  if (r < 0.46) return 'car';
-  if (r < 0.60) return 'taxi';
-  if (r < 0.67) return 'sherut';
-  if (r < 0.79) return 'moped';
-  if (r < 0.89) return 'scooter';
+  if (r < 0.41) return 'car';
+  if (r < 0.53) return 'taxi';
+  if (r < 0.59) return 'sherut';
+  if (r < 0.70) return 'moped';
+  if (r < 0.89) return 'scooter';   // e-scooters everywhere (driving round 3)
   if (r < 0.93) return 'police';
   return roadWidth >= 10 ? 'bus' : 'car';
 }
@@ -41,11 +43,32 @@ export function stepSpawn(world, dt, fill = false) {
   world.peds = world.peds.filter((e) => e.life || e.cop || e.state === 'dead' || Math.hypot(e.x - p.x, e.z - p.z) < 165);
   let walkers = 0;
   for (const e of world.peds) if (!e.life) walkers++;
-  for (let n = 0; n < 3 && walkers < CAPS.peds && world.peds.length < PED_CAP - 4; n++, walkers++) {
+  // busy where the city is busy (main streets, squares, the market, the promenade), quiet side streets, empty ones at night:
+  // a spot is taken with the chance of how busy it is (sim/folk.js), and the style comes from the place and the hour
+  const hour = world.hour ?? null, night = hour != null && (hour >= 21 || hour < 5);
+  // where street life is thick (the market, a match on) the walkers leave room for the sellers, browsers and fans
+  const packed = map.origin ? packedHere(world) : false;
+  const want = Math.round(CAPS.peds * (night ? 0.75 : 1) * (packed ? 0.5 : 1));
+  for (let n = 0, made = 0; n < 8 && made < 3 && walkers < want && world.peds.length < PED_CAP - 4; n++) {
     const s = randomRoadPointNear(map, p.x, p.z, fill ? 8 : 38, 120, rng);
     if (!s) continue;
     const side = rng() < 0.5 ? 1 : -1, off = pavementOffset(s.road) * side;
-    spawnPed(world, s.x - Math.cos(s.dir) * off, s.z + Math.sin(s.dir) * off);
+    const x = s.x - Math.cos(s.dir) * off, z = s.z + Math.sin(s.dir) * off;
+    const pl = map.origin ? placeAt(map, x, z, hour) : null;
+    if (pl && rng() > pl.busy) continue;
+    const style = pl ? pickFrom(mixFor(pl.zone, pl.ctx, hour), rng()) : undefined;
+    const lead = spawnPed(world, x, z, style ? { style } : {});
+    made++; walkers++;
+    // friends, couples, a few colleagues: groups of 2-4 walking together
+    if (pl && rng() < (pl.busy > 0.6 ? 0.38 : 0.15) && !lead.tough) {
+      const k = rng() < 0.6 ? 1 : rng() < 0.7 ? 2 : 3;
+      for (let i = 0; i < k && world.peds.length < PED_CAP - 4; i++) {
+        const st = rng() < 0.6 ? lead.style : pickFrom(mixFor(pl.zone, pl.ctx, hour), rng());
+        const f = spawnPed(world, x + (i + 1) * 0.6, z, { style: st === 'tough' ? 'local' : st, noTough: true });
+        f.lead = lead; f.leadOff = { side: (i % 2 ? -1 : 1) * (0.62 + 0.6 * Math.floor(i / 2)), back: i >= 2 ? 0.9 : 0.1 * i };
+        f.arm = null; walkers++;
+      }
+    }
   }
 
   let civil = 0;
@@ -54,6 +77,7 @@ export function stepSpawn(world, dt, fill = false) {
     const s = randomRoadPointNear(map, p.x, p.z, fill ? 14 : 60, 150, rng);
     if (!s) continue;
     if (s.road.width < 9 && rng() < 0.4) continue;   // busier main streets, quieter side streets (same total)
+    if (s.road.noCars) continue;   // no traffic on the pedestrian market streets
     let type = pickType(rng, s.road.width);
     if (type === 'police' && world.vehicles.some((o) => o.type === 'police')) type = 'car';
     const parked = type === 'tank' || (type !== 'bus' && type !== 'police' && rng() < 0.3);

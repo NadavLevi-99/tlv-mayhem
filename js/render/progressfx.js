@@ -33,6 +33,7 @@ export function createProgressFx(scene, playerMesh) {
   box(glasses, 0x0d0d0f, 0.03, 0.03, 0.2, -0.155, 1.65, 0.06);
   box(glasses, 0x0d0d0f, 0.03, 0.03, 0.2, 0.155, 1.65, 0.06);
   glasses.visible = false;
+  glasses.position.z = -0.045;   // onto the shaped head's face (render/bodyparts.js)
   playerMesh.add(glasses);
 
   // the safe house: a soft green ring and a little house sign over the door

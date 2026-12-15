@@ -4,7 +4,8 @@ import * as THREE from 'three';
 import { BOX } from './models.js';
 import { coastAt, onRoad } from '../sim/map.js';
 
-const KIND = { fire: 0xff8a1e, hot: 0xffe066, smoke: 0x3a3a3a, grey: 0x888888, blood: 0xb01818, dust: 0xd8ccb0, spark: 0xfff6c8, dark: 0x1d1b1a, ember: 0xff4a1a };
+const KIND = { fire: 0xff8a1e, hot: 0xffe066, smoke: 0x3a3a3a, grey: 0x888888, blood: 0xb01818, dust: 0xd8ccb0, spark: 0xfff6c8, dark: 0x1d1b1a, ember: 0xff4a1a,
+  wood: 0x8a5a2e, water: 0xd8f0ff, glass: 0xbfe6f2, brass: 0xd8a83a, plaster: 0xe8e2d4, sand: 0xe2cc98, paper: 0xf4f1e8, melon: 0xe0445a, juice: 0xf2a21d };
 const RISES = { smoke: 1, grey: 1, dust: 1, dark: 1 };
 const PARTS = 900, DECALS = 90, DEBRIS = 90, RINGS = 6, BALLS = 8;
 

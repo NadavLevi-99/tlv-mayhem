@@ -9,6 +9,7 @@ import { createCityMap } from './citymap.js';
 import { t as tr } from './lang.js';
 import { pickStart, createGfxControls } from './gfxmenu.js';
 import { createProgressUI } from './ui/menu.js';
+import { createShootUI } from './ui/shootui.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('game'), playBtn = $('play'), err = $('err');
@@ -45,6 +46,7 @@ async function boot() {
   const input = createInput(canvas, $('touch'));
   const audio = createAudio();
   const hud = createHud();
+  const shootUI = createShootUI({ input, view, isTouch });   // crosshair, ammo, hit arrows, AIM/RELOAD, weapon wheel (ui/shootui.js)
   const gctl = createGfxControls(view, hud, gstart, isTouch);
   // the big city map (N, the MAP button, or a tap on the minimap); the game waits while it is open
   const cityMap = createCityMap(document, map, { toast: hud.toast, onClose: () => { input.reset(); if (!isTouch && running) canvas.requestPointerLock?.(); } });
@@ -99,6 +101,7 @@ async function boot() {
     }
     inp.camYaw = st.camYaw;
 
+    world.hour = view.gfx.hour;   // the sim's crowds follow the time of day (sim/folk.js)
     // long frames are cut into steps the game can digest (at most two per frame)
     let first = true, events = [];
     while (dt > 0.0001) {
@@ -118,6 +121,7 @@ async function boot() {
     if (inp.gfx) gctl.cycle();   // P: retro pixels / low / medium / high / auto
     view.draw(world, st.camYaw, frameDt, { pitch: st.camPitch, zoom: st.zoom, cam: st.camMode || 0, back: inp.lookBack });
     hud.update(world, st.camYaw, input.state.touch || isTouch);
+    shootUI.update(world, st.camYaw, input.state.touch || isTouch);
     prog.lookDone(st);
   }
   requestAnimationFrame(frame);

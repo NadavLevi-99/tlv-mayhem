@@ -1,7 +1,25 @@
 // The look of the city, decided once from the map: which neighbourhood a spot is in, each building's style,
 // the famous places, the shops on the ground floors, café tables, the boulevards, street furniture and the beach.
 // Pure logic: the renderer draws what is listed here, the rest of the game can use it (café seats, beach spots).
+//
+// ---- what the map offers the other parts of the game (set by buildMap → planCity → sim/places.js) ----
+// map.shops        [{ x, z, yaw, kind, name, nameHe, b, i }] every shop front's door (name/nameHe '' when unknown; chains
+//                  and brands are never named). shopNear(map, x, z, r) → the nearest door within r, or null.
+// map.places       [{ id, name, nameHe, x, z, r }] named places (r 0: no area, name only). HUD shows the one you are in.
+// map.gatherSpots  [{ x, z, kind, place, yaw?, side?, goods?, grass?, music?, police?, edge? }] where people gather:
+//                  kind 'sit' | 'stand' | 'market' | 'play' | 'vendor' | 'fans' (side 'yellow' | 'red': the two fan crowds,
+//                  colours only). place: 'carmel', 'nahalat', 'levinsky', 'mesila', 'namal', 'habima', 'knesset_sq', 'medina',
+//                  'clore', 'tayelet', 'independence', 'sarona', 'museum', 'dizengoff_sq', 'bloomfield', 'menora', 'park', ...
+// map.marketStalls [{ x, z, yaw, goods, place, vendor: { x, z, yaw } }] a seller stands at vendor behind every stall.
+// map.venues       [{ x, z, r, kind: 'stadium' | 'arena', place }] match day: crowd noise within r.
+// map.bikePaths    [{ pts: [[x, z]...], w, kind: 'lane' | 'park' | 'promenade' | 'mesila' }] the real bike network.
+// map.roads[i].noCars  true on the pedestrian market streets (Nahalat Binyamin, HaCarmel): no traffic there.
+// shoreAt(map, z)  'beach' | 'port' | 'park' | 'rocks' (what is between the promenade and the sea at z);
+// coastSurface(map, x, z)  'sand' | 'prom' | 'grass' | 'rocks' | 'quay' | null (away from the shore).
+// map.pitches, map.parkPaths, map.parkThings, map.street (bench, lamp, bin, hydrant, bikeShare, drinking, recycling...),
+// map.decor (things only the renderer draws), map.trees are buildings with tree: true, kind 'tree'|'palm'|'ficus'|'pine'.
 import { nearestRoad, onRoad, buildingAt, coastAt } from './map.js';
+import { placeKeyPlaces } from './places.js';
 
 const KX = 111320 * Math.cos(32.0735 * Math.PI / 180), KZ = 110574;
 export const toXZ = (map, lat, lon) => [(lon - map.origin.lon) * KX, (map.origin.lat - lat) * KZ];
@@ -28,20 +46,45 @@ export function zoneAt(map, x, z) {
   return 'center';
 }
 
-// what lies between the promenade and the water: sand, or a harbour quay (the old port up north, Jaffa port)
+// What lies between the promenade and the water at distance z (north to south). Returns one of:
+//   'beach' sand (only where there is a real beach), 'port' a harbour quay (Namal, the marina, Jaffa port),
+//   'park' lawns down to a rocky breakwater (Charles Clore), 'rocks' a rocky shore (Jaffa, under Independence Park).
+// From the map file (json.shore: [[zStart, kind]...], made by tools/realcity.mjs from the municipality's beaches);
+// older map files fall back to rough latitudes.
 export function shoreAt(map, z) {
+  const sh = map.shore;
+  if (sh && sh.length) {
+    let lo = 0, hi = sh.length - 1;
+    if (z < sh[0][0]) return sh[0][1];
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (sh[m][0] <= z) lo = m; else hi = m - 1; }
+    return sh[lo][1];
+  }
   if (!map.origin) return 'beach';
   const lat = map.origin.lat - z / KZ;
   if (lat > 32.0935) return 'port';
   if (lat > 32.0505 && lat < 32.0565) return 'port';
   return 'beach';
 }
+// What the ground is near the sea at (x, z), for wheels and feet, or null away from the shore (then ask surface.js):
+//   'sand' | 'prom' (the promenade paving) | 'grass' (Charles Clore lawns) | 'rocks' (breakwater / rocky shore) | 'quay'.
+// The bands match what render/city.js draws: from the waterline, 0..62 m shore, 62..76 m the promenade.
+export function coastSurface(map, x, z) {
+  const d = x - coastAt(map, z);
+  if (d > 76 || d < -2) return null;
+  if (d >= 62) return 'prom';
+  const k = shoreAt(map, z);
+  if (k === 'beach') return 'sand';
+  if (k === 'port') return 'quay';
+  if (k === 'park') return d < 7 ? 'rocks' : 'grass';
+  return d < 9 ? 'rocks' : 'prom';
+}
 
 // ---- building styles ----
 // 0 white Bauhaus, 1 older plaster with shutters, 2 glass tower, 3 seafront hotel, 4 Jaffa sandstone,
 // 5 low pastel house (Neve Tzedek), 6 worn workshop block (Florentin), 7 sixties block with roller shutters,
 // 8 Templer house with a red roof (Sarona), 9 harbour hangar
-export const STYLE = { BAUHAUS: 0, OLD: 1, GLASS: 2, HOTEL: 3, JAFFA: 4, PASTEL: 5, WORN: 6, SIXTIES: 7, TEMPLER: 8, HANGAR: 9 };
+// 10 new white block with glass balconies (built from 2000), 11 the 1920s eclectic house (ornaments, arched windows)
+export const STYLE = { BAUHAUS: 0, OLD: 1, GLASS: 2, HOTEL: 3, JAFFA: 4, PASTEL: 5, WORN: 6, SIXTIES: 7, TEMPLER: 8, HANGAR: 9, MODERN: 10, ECLECTIC: 11 };
 
 // decide style, height and little extras of one real building. kind: 0 homes/offices, 1 hotel, 2 house of prayer,
 // 3 shops, 4 workshop, 5 school/public, 6 small house, 7 port hangar
@@ -67,9 +110,20 @@ export function styleBuilding(map, b, kind, heightKnown) {
   else if (zone === 'florentin' || kind === 4) style = r < 0.7 ? STYLE.WORN : STYLE.OLD;
   else if (zone === 'north' || zone === 'towers') style = r < 0.75 ? STYLE.SIXTIES : STYLE.BAUHAUS;
   else style = kind === 6 ? STYLE.PASTEL : r < 0.6 ? STYLE.BAUHAUS : r < 0.85 ? STYLE.OLD : STYLE.SIXTIES;
+  // the year it was built (municipality survey) steers the look where the neighbourhood does not decide it:
+  // before 1948 Bauhaus or eclectic, 1948-79 the plain blocks with roller shutters, from 2000 new white blocks
+  const era = b.era | 0, plain = style === STYLE.BAUHAUS || style === STYLE.OLD || style === STYLE.SIXTIES;
+  if (era && plain && kind !== 1) {
+    if (era === 1) style = b.h < 13 && r < 0.3 ? STYLE.ECLECTIC : r < 0.75 ? STYLE.BAUHAUS : STYLE.OLD;
+    else if (era === 2) style = r < 0.8 ? STYLE.SIXTIES : STYLE.OLD;
+    else if (era === 3) style = r < 0.6 ? STYLE.SIXTIES : STYLE.MODERN;
+    else style = b.h >= 22 ? STYLE.GLASS : STYLE.MODERN;
+  } else if (era === 4 && !['jaffa', 'nevetzedek', 'kerem', 'sarona'].includes(zone) && style !== STYLE.GLASS && style !== STYLE.HOTEL && style !== STYLE.HANGAR && kind !== 1) style = b.h >= 22 ? STYLE.GLASS : STYLE.MODERN;
+  if (era === 1 && (zone === 'nevetzedek' || zone === 'kerem') && r2 < 0.12) style = STYLE.ECLECTIC;
   b.style = style;
-  // the Bauhaus and the sixties blocks often stand on columns (pilotis) with a shaded open ground floor
-  if ((style === STYLE.BAUHAUS && r2 < 0.35) || (style === STYLE.SIXTIES && r2 < 0.55)) b.pilotis = b.w > 8 && b.d > 8;
+  // surveyed buildings say whether they stand on columns (pilotis); for the rest guess from the style
+  if (b.surveyed) b.pilotis = b.pilotisReal && b.w > 7 && b.d > 7;
+  else if ((style === STYLE.BAUHAUS && r2 < 0.35) || (style === STYLE.SIXTIES && r2 < 0.55)) b.pilotis = b.w > 8 && b.d > 8;
   if (style === STYLE.PASTEL || style === STYLE.TEMPLER) b.roof = (style === STYLE.TEMPLER || r2 < 0.65) && b.h < 11 ? 'tiles' : 'flat';
   if (style === STYLE.JAFFA && r2 < 0.22 && area < 700) b.roof = 'dome';
   if (kind === 2) b.worship = true;
@@ -93,7 +147,7 @@ export const PLAZAS = [['rabin', 32.0803, 34.7806, 170, 95], ['habima', 32.0727,
 // ---- shops ----
 export const SHOP_KINDS = ['cafe', 'falafel', 'shawarma', 'kiosk', 'grocery', 'pharmacy', 'barber', 'bakery', 'phones', 'sushi',
   'juice', 'pizza', 'clothes', 'books', 'icecream', 'bar', 'flowers', 'shoes', 'burger', 'restaurant', 'jewelry', 'optician',
-  'butcher', 'wine', 'hardware', 'bank', 'hummus', 'laundry'];
+  'butcher', 'wine', 'hardware', 'bank', 'hummus', 'laundry', 'shop', 'hotel', 'gym', 'culture', 'spices', 'deli'];
 const SEATED = new Set(['cafe', 'icecream', 'bar', 'restaurant', 'juice', 'bakery', 'hummus', 'sushi', 'pizza', 'burger', 'falafel', 'shawarma']);
 const COMMON = ['cafe', 'cafe', 'grocery', 'grocery', 'kiosk', 'kiosk', 'falafel', 'shawarma', 'pharmacy', 'barber', 'bakery', 'phones', 'clothes',
   'pizza', 'juice', 'sushi', 'books', 'icecream', 'bar', 'flowers', 'shoes', 'hummus', 'laundry', 'optician', 'restaurant', 'wine', 'hardware'];
@@ -101,8 +155,8 @@ const SHOP_STREET = /Dizengoff|Allenby|King George|Ben Yehuda|Ibn Gabirol|Shenki
 const POI_TO_SHOP = { cafe: 'cafe', restaurant: 'restaurant', falafel: 'falafel', shawarma: 'shawarma', pizza: 'pizza', burger: 'burger', sushi: 'sushi',
   bar: 'bar', pharmacy: 'pharmacy', icecream: 'icecream', bank: 'bank', kiosk: 'kiosk', grocery: 'grocery', bakery: 'bakery', clothes: 'clothes',
   shoes: 'shoes', phones: 'phones', barber: 'barber', books: 'books', flowers: 'flowers', juice: 'juice', jewelry: 'jewelry', optician: 'optician',
-  butcher: 'butcher', wine: 'wine', hardware: 'hardware' };
-const SHOP_STYLES = new Set([0, 1, 4, 5, 6, 7]);
+  butcher: 'butcher', wine: 'wine', hardware: 'hardware', shop: 'shop', hotel: 'hotel', gym: 'gym', culture: 'culture' };
+const SHOP_STYLES = new Set([0, 1, 4, 5, 6, 7, 10]);
 
 // local (lx, lz) of a building to world
 const W = (b, lx, lz) => [b.x + lx * b.c + lz * b.s, b.z - lx * b.s + lz * b.c];
@@ -110,13 +164,19 @@ const W = (b, lx, lz) => [b.x + lx * b.c + lz * b.s, b.z - lx * b.s + lz * b.c];
 export function planCity(map, json, addBuilding) {
   const t0 = Date.now();
   map.cafes = []; map.cafeTables = []; map.street = []; map.boulevards = []; map.beachSpots = []; map.plazas = [];
+  map.gatherSpots = []; map.places = []; map.venues = []; map.marketStalls = [];
   map.parks = Array.isArray(json?.parks) ? json.parks.filter((p) => Array.isArray(p) && p.length >= 6 && p.length % 2 === 0 && p.every(Number.isFinite)) : [];
   if (map.origin) for (const [kind, lat, lon, w, d] of PLAZAS) { const [x, z] = toXZ(map, lat, lon); map.plazas.push({ kind, x, z, w, d }); }
+  // the map file has the real parks' insides (paths, playgrounds...) and the real trees: then nothing is made up there
+  map.realParks = Array.isArray(json?.parkPaths) && json.parkPaths.length > 0;
+  map.realTrees = Array.isArray(json?.trees) && json.trees.length > 30;
   placeShops(map, json);
   placeBoulevards(map, addBuilding);
   placeStreetThings(map, json);
   placeBeach(map);
   placeIsrael(map, addBuilding);
+  map.decor = [];
+  placeKeyPlaces(map, json, addBuilding);   // sim/places.js: the markets, squares, venues, parks, street furniture
   // nothing may end up inside a kiosk added later in the same street
   map.street = map.street.filter((q) => !buildingAt(map, q.x, q.z, 0.2));
   map.planMs = Date.now() - t0;
@@ -133,14 +193,19 @@ export function markLandmarks(map, addBuilding, which) {
       // the tallest building standing on the spot, or else the nearest one
       let best = null, bd = 40, inside = false;
       for (const b of map.buildings) {
-        if (!b.real || b.landmark) continue;
+        if (!b.real || b.landmark || b.w * b.d < 60) continue;
         const d2 = Math.hypot(b.x - x, b.z - z);
         if (d2 > 40) continue;
         const lx = (x - b.x) * b.c - (z - b.z) * b.s, lz = (x - b.x) * b.s + (z - b.z) * b.c;
         const holds = Math.abs(lx) <= b.w / 2 && Math.abs(lz) <= b.d / 2;
         if (holds ? !inside || b.h > best.h : !inside && d2 < bd) { best = b; bd = d2; inside = inside || holds; }
       }
-      if (best) { best.landmark = kind; best.pilotis = false; best.roof = 'flat'; best.shops = null; }
+      if (best) {
+        best.landmark = kind; best.pilotis = false; best.roof = 'flat'; best.shops = null;
+        // the survey measures to the top of a minaret or bell tower: the body is lower (the tower is drawn on top)
+        const cap = { mosque: 11, stpeter: 13, synagogue: 18 }[kind];
+        if (cap && best.h > cap) best.h = cap;
+      }
     } else {
       const n = nearestRoad(map, x, z);
       const rot = n && kind !== 'fountain' ? n.dir : 0;
@@ -159,55 +224,106 @@ export function markLandmarks(map, addBuilding, which) {
 }
 
 function placeShops(map, json) {
-  // the real shops and cafés, each pinned to the building whose street side is nearest
-  const kinds = Array.isArray(json?.poiKinds) ? json.poiKinds : [];
-  const pois = Array.isArray(json?.pois) ? json.pois : [];
-  const byCell = new Map(), CELL = 40;
+  // The real businesses (OSM + Overture + the municipality, json.biz: [x, z, kind, name, nameHe]), each pinned to the
+  // building wall nearest it (the street side counts double), so every shop front shows its real name.
+  // Older maps only have unnamed OSM points (json.pois): those still pick the shop kinds.
+  map.shops = [];
+  const named = Array.isArray(json?.biz) && json.biz.length > 0;
+  const kinds = named ? (json.bizKinds || []) : Array.isArray(json?.poiKinds) ? json.poiKinds : [];
+  const pois = named ? json.biz : Array.isArray(json?.pois) ? json.pois : [];
+  const CELL = 50, near = new Map();   // building → [[lz, kind, name, nameHe]]
   for (const p of pois) {
     if (!Array.isArray(p) || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
-    const k = Math.floor(p[0] / CELL) * 4096 + Math.floor(p[1] / CELL);
-    if (!byCell.has(k)) byCell.set(k, []);
-    byCell.get(k).push(p);
-  }
-    for (const b of map.buildings) {
-    if (b.tree || b.stall || b.landmark || !SHOP_STYLES.has(b.style) || b.h > 40 || b.w < 4 || b.d < 4) continue;
-    const f = b.face || 1;
-    const [fx, fz] = W(b, f * b.w / 2, 0);
-    const near = [];
-    const cx = Math.floor(fx / CELL), cz = Math.floor(fz / CELL);
+    let kind = POI_TO_SHOP[kinds[p[2]]] || null;
+    if (!kind) continue;
+    if (named) {   // a few kinds the sources lump together, told apart by the name
+      const nm = (p[3] || '') + ' ' + (p[4] || '');
+      if (/תבלינ|spice/i.test(nm)) kind = 'spices';
+      else if (/מעדני|deli\b|delicatessen/i.test(nm)) kind = 'deli';
+      else if (/חומוס|hummus/i.test(nm)) kind = 'hummus';
+      else if (/מכבס|laundr/i.test(nm)) kind = 'laundry';
+    }
+    let best = null, bd = 16;
     for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
-      for (const p of byCell.get((cx + i) * 4096 + cz + j) || []) {
+      for (const b of map.bGrid.get((Math.floor(p[0] / CELL) + i) * 4096 + Math.floor(p[1] / CELL) + j) || []) {
+        if (b.tree || b.stall || b.landmark || b.kiosk || b.interior || b.fence || b.site || b.w < 4 || b.d < 4) continue;
+        if (!named && (!SHOP_STYLES.has(b.style) || b.h > 40)) continue;
         // distance from the shop to the front wall (a segment along the building's local z)
-        const dx = p[0] - b.x, dz = p[1] - b.z;
+        const f = b.face || 1, dx = p[0] - b.x, dz = p[1] - b.z;
         const lx = dx * b.c - dz * b.s, lz = dx * b.s + dz * b.c;
         const off = Math.abs(lx - f * b.w / 2), along = Math.max(0, Math.abs(lz) - b.d / 2);
-        if (Math.hypot(off * (Math.sign(lx) === f ? 1 : 2), along) < 14) near.push([lz, POI_TO_SHOP[kinds[p[2]]] || null]);
+        const inside = Math.abs(lx) < b.w / 2 && Math.abs(lz) < b.d / 2;
+        const d = Math.hypot(inside ? off * 0.5 : off * (Math.sign(lx) === f ? 1 : 2), along);
+        if (d < bd) { bd = d; best = [b, Math.max(-b.d / 2, Math.min(b.d / 2, lz))]; }
       }
     }
-    const n = Math.max(1, Math.min(6, Math.round(b.d / 5.5)));
+    if (!best) continue;
+    if (!near.has(best[0])) near.set(best[0], []);
+    near.get(best[0]).push([best[1], kind, named ? p[3] || '' : '', named ? p[4] || '' : '']);
+  }
+  for (const b of map.buildings) {
+    if (b.tree || b.stall || b.landmark || b.kiosk || b.interior || b.fence || b.site || b.w < 4 || b.d < 4) continue;
+    const list = near.get(b);
+    if (!list && (!SHOP_STYLES.has(b.style) || b.h > 40)) continue;
     const r = hash(b.x * 1.3, b.z * 0.7);
-    let road = null;
-    if (!near.length) {
-      road = b.road && b.roadD < 25 ? b.road : null;
-      const busy = road && SHOP_STREET.test(road.name) ? 0.7 : road && road.width >= 12 ? 0.35 : b.zone === 'florentin' || b.zone === 'jaffa' ? 0.3 : 0.08;
+    if (!list) {
+      // no business known here: on the shopping streets the ground floor is still often shops (their names unknown)
+      const road = b.road && b.roadD < 25 ? b.road : null;
+      const busy = road && SHOP_STREET.test(road.name) ? (named ? 0.45 : 0.7) : road && road.width >= 12 ? (named ? 0.18 : 0.35) : b.zone === 'florentin' || b.zone === 'jaffa' ? (named ? 0.15 : 0.3) : (named ? 0.03 : 0.08);
       if (r > busy) continue;
     }
-    near.sort((a, c) => a[0] - c[0]);
-    const shops = [];
-    for (let i = 0; i < n; i++) {
-      const lz = -b.d / 2 + (i + 0.5) * b.d / n;
-      let pick = null, pd = 1e9;
-      for (const [plz, kind] of near) if (kind && Math.abs(plz - lz) < pd) { pd = Math.abs(plz - lz); pick = kind; }
-      if (!pick || (pd > b.d / n && hash(i, b.x) < 0.5)) {
-        const h = hash(b.x + i * 7.1, b.z - i * 3.3);
-        pick = b.zone === 'florentin' && h < 0.35 ? (h < 0.2 ? 'hardware' : 'laundry') : COMMON[Math.floor(h * COMMON.length)];
-        if (b.zone === 'jaffa' && h < 0.3) pick = h < 0.15 ? 'hummus' : 'bakery';
+    // one shop front per 5.5 m of wall, more (down to 3.4 m) when that many businesses are here
+    let n = Math.max(1, Math.min(6, Math.round(b.d / 5.5)));
+    if (list && list.length > n) n = Math.max(n, Math.min(list.length, Math.floor(b.d / 3.4), 9));
+    const shops = new Array(n).fill(-1), names = new Array(n).fill(null);
+    if (list) {
+      // each business takes the free slot nearest to where it really is
+      list.sort((a, c) => a[0] - c[0]);
+      for (const [plz, kind, en, he] of list) {
+        let pick = -1, pd = 1e9;
+        for (let i = 0; i < n; i++) { const lz = -b.d / 2 + (i + 0.5) * b.d / n, d = Math.abs(plz - lz); if (shops[i] < 0 && d < pd) { pd = d; pick = i; } }
+        if (pick < 0) break;
+        shops[pick] = SHOP_KINDS.indexOf(kind);
+        if (en || he) names[pick] = [en, he];
       }
-      shops.push(SHOP_KINDS.indexOf(pick));
+    }
+    for (let i = 0; i < n; i++) {
+      if (shops[i] >= 0) continue;
+      const h = hash(b.x + i * 7.1, b.z - i * 3.3);
+      let pick = b.zone === 'florentin' && h < 0.35 ? (h < 0.2 ? 'hardware' : 'laundry') : COMMON[Math.floor(h * COMMON.length)];
+      if (b.zone === 'jaffa' && h < 0.3) pick = h < 0.15 ? 'hummus' : 'bakery';
+      shops[i] = SHOP_KINDS.indexOf(pick);
     }
     b.shops = shops;
+    if (names.some(Boolean)) b.shopNames = names;
     placeCafeTables(map, b, shops);
   }
+  map.shopGrid = new Map();
+  for (const b of map.buildings) {
+    if (!b.shops) continue;
+    const f = b.face || 1, n = b.shops.length;
+    b.shops.forEach((k, i) => {
+      const [x, z] = W(b, f * (b.w / 2 + 0.8), -b.d / 2 + (i + 0.5) * b.d / n);
+      const nm = b.shopNames && b.shopNames[i];
+      const s = { x, z, yaw: b.rot + (f > 0 ? Math.PI / 2 : -Math.PI / 2), kind: SHOP_KINDS[k], name: nm ? nm[0] : '', nameHe: nm ? nm[1] : '', b, i };
+      map.shops.push(s);
+      const key = Math.floor(x / 40) * 4096 + Math.floor(z / 40);
+      if (!map.shopGrid.has(key)) map.shopGrid.set(key, []);
+      map.shopGrid.get(key).push(s);
+    });
+  }
+}
+
+// the shop front whose door is within r metres of (x, z), or null: { x, z, yaw, kind, name, nameHe } (name/nameHe may be '')
+export function shopNear(map, x, z, r = 2.5) {
+  if (!map.shopGrid) return null;
+  let best = null, bd = r;
+  const c0 = Math.floor((x - r) / 40), c1 = Math.floor((x + r) / 40), d0 = Math.floor((z - r) / 40), d1 = Math.floor((z + r) / 40);
+  for (let cx = c0; cx <= c1; cx++) for (let cz = d0; cz <= d1; cz++) for (const s of map.shopGrid.get(cx * 4096 + cz) || []) {
+    const d = Math.hypot(s.x - x, s.z - z);
+    if (d < bd) { bd = d; best = s; }
+  }
+  return best;
 }
 
 function placeCafeTables(map, b, shops) {
@@ -376,7 +492,7 @@ function placeBeach(map) {
   }
   for (let z = 10; z < map.h - 10; z += 24) {
     const c = coastAt(map, z);
-    if (c <= 6 || shoreAt(map, z) !== 'beach') continue;
+    if (c <= 6 || shoreAt(map, z) === 'port') continue;   // the promenade runs along the beaches, the park and the rocks
     for (const [type, dx, yaw] of [['lamp', 63, Math.PI / 2], ['bench', 74.3, -Math.PI / 2]]) {
       const x = c + dx, zz = type === 'bench' ? z + 12 : z;
       if (!onRoad(map, x, zz, 0.5) && !buildingAt(map, x, zz, 0.6)) map.street.push({ type, x, z: zz, yaw });
@@ -593,8 +709,8 @@ function placeParks(map, addBuilding) {
     let seed = 0;
     const rnd = () => hash(k * 7.3 + seed, (seed++) * 3.1 + k);
     const somewhere = (r, tries = 14) => { for (let t = 0; t < tries; t++) { const x = x0 + rnd() * (x1 - x0), z = z0 + rnd() * (z1 - z0); if (free(x, z, r)) return [x, z]; } return null; };
-    // a path across the middle, both ways, with benches along it
-    if (area > 900) for (const [dx, dz] of [[1, 0], [0, 1]]) {
+    // a path across the middle, both ways, with benches along it (only when the real paths are not known)
+    if (area > 900 && !map.realParks) for (const [dx, dz] of [[1, 0], [0, 1]]) {
       let a0 = null, last = null;
       const span = dx ? x1 - x0 : z1 - z0;
       for (let t = 0; t <= span; t += 2) {
@@ -614,7 +730,7 @@ function placeParks(map, addBuilding) {
       }
     }
     // trees
-    const nTrees = Math.min(28, Math.floor(area / 260));
+    const nTrees = map.realTrees ? 0 : Math.min(28, Math.floor(area / 260));
     for (let t = 0; t < nTrees; t++) {
       const q = somewhere(1.5);
       if (!q || map.parkPaths.some((pth) => segD(pth, q[0], q[1]) < 2.2)) continue;
@@ -623,8 +739,9 @@ function placeParks(map, addBuilding) {
     }
     // places on the grass to lie or sit
     for (let t = 0; t < Math.min(8, Math.floor(area / 400)); t++) { const q = somewhere(1.2); if (q) map.parkSpots.push({ kind: 'grass', x: q[0], z: q[1], yaw: rnd() * 6.28 }); }
-    if (area > 1200 && rnd() < 0.6) { const q = somewhere(5); if (q) map.parkThings.push({ type: 'playground', x: q[0], z: q[1], yaw: 0 }); }
-    if (area > 2500 && rnd() < 0.4) {
+    if (map.realParks && area < 2500) return;   // small real gardens: their own facilities come from the data (sim/places.js)
+    if (area > 1200 && rnd() < (map.realParks ? 0.25 : 0.6)) { const q = somewhere(5); if (q) map.parkThings.push({ type: 'playground', x: q[0], z: q[1], yaw: 0 }); }
+    if (area > 2500 && rnd() < (map.realParks ? 0.1 : 0.4)) {
       const q = somewhere(9);
       if (q && free(q[0] - 7, q[1] - 5, 0.5) && free(q[0] + 7, q[1] + 5, 0.5) && free(q[0] - 7, q[1] + 5, 0.5) && free(q[0] + 7, q[1] - 5, 0.5)) {
         map.parkThings.push({ type: 'dogpark', x: q[0], z: q[1], w: 14, d: 10 });
