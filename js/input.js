@@ -42,7 +42,9 @@ export function createInput(canvas, touchRoot) {
   addEventListener('mousemove', (e) => {
     if (document.pointerLockElement === canvas || (e.buttons & 2)) {
       turned(e.movementX * 0.0028 * ls());
-      state.camPitch = Math.max(pitchMin(), Math.min(0.75, state.camPitch + e.movementY * 0.0022 * ls()));
+      // up/down is gentler than left/right, so the view doesn't end up staring at the road or the sky
+      state.camPitch = Math.max(pitchMin(), Math.min(0.75, state.camPitch + e.movementY * 0.0014 * ls()));
+      if (Math.abs(e.movementY) > 2) state.pitchT = now();
     }
   });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -107,6 +109,12 @@ export function createInput(canvas, touchRoot) {
     // out of aim mode the camera settles back into its normal range
     if (state.camPitch < pitchMin()) state.camPitch = Math.min(pitchMin(), state.camPitch + 3 * dt);
     const aim = !!(state.aimHeld || state.aimToggle);
+    // when you stop moving the mouse up and down, the view drifts back to its normal height
+    // (quickly in a vehicle, slowly on foot; never while aiming)
+    if (!aim && !state.touch && now() - (state.pitchT ?? -10) > (state.inVehicle ? 0.7 : 2.5)) {
+      const d = 0.12 - state.camPitch, stepP = (state.inVehicle ? 1.4 : 0.5) * dt;
+      state.camPitch += Math.abs(d) <= stepP ? d : Math.sign(d) * stepP;
+    }
     const input = {
       moveX, moveZ, run, camYaw: state.camYaw,
       attack: k('KeyK') || k('ControlLeft') || state.attackHeld || (state.mouseHeld && document.pointerLockElement === canvas),

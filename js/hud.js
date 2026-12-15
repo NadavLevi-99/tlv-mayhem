@@ -38,8 +38,26 @@ export function createHud(doc = document) {
   let onMapTap = null;
   el.map.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); if (onMapTap) onMapTap(); });
 
+  // phones: only the buttons that can do something right now are on the screen (the rules are in phone.css)
+  const cls = (name, on) => { if (last['c-' + name] !== on) { last['c-' + name] = on; doc.body.classList.toggle(name, on); } };
+  let moreUntil = 0, creditUntil = 0;
+  $('b-more')?.addEventListener('pointerdown', () => { moreUntil = performance.now() < moreUntil ? 0 : performance.now() + 6000; });
+  for (const id of ['b-radio', 'b-cam']) $(id)?.addEventListener('pointerdown', () => { moreUntil = performance.now() + 6000; });
+  function phoneButtons(p, touch) {
+    const v = p.inVehicle, now = performance.now();
+    cls('phone', !!touch);
+    if (!touch) return;
+    creditUntil = creditUntil || now + 10000;
+    cls('credit-on', now < creditUntil);
+    cls('can-hit', !v || !!v.T.tank || !['fist', 'bat'].includes(p.weapon));   // from a car you can only shoot
+    cls('has-bomb', p.weapons.grenades > 0);
+    cls('has-swap', Object.keys(p.weapons).some((w) => w !== 'fist' && w !== 'grenades' && p.weapons[w] > 0));
+    cls('more', now < moreUntil);
+  }
+
   function update(world, camYaw, touch) {
     const p = world.player;
+    phoneButtons(p, touch);
     saveBest(world.chaos);
     const hp = Math.min(100, Math.max(0, Math.round(p.hp)));
     if (last.hpw !== hp) { last.hpw = hp; el.hp.style.width = hp + '%'; el.hp.style.background = hp > 50 ? '#3ddc5b' : hp > 25 ? '#f0b429' : '#e5484d'; }
@@ -57,6 +75,7 @@ export function createHud(doc = document) {
     // while the police search for you (nobody sees you) the stars blink
     const hunt = world.hunt, searching = level > 0 && hunt && hunt.searching;
     const dim = searching && Math.floor(performance.now() / 280) % 2 === 0;
+    cls('wanted', level > 0);
     set('stars', `<span style="opacity:${dim ? 0.25 : 1}">${'★'.repeat(level)}</span><span class="off">${'★'.repeat(5 - level)}</span>${searching ? '<small style="display:block;font-size:.45em;letter-spacing:1px">' + t('SEARCHING… STAY HIDDEN', 'מחפשים אותך… תתחבא') + '</small>' : ''}`, true);
     const m = world.mission;
     el.mission.hidden = !m || p.dead;
@@ -67,7 +86,7 @@ export function createHud(doc = document) {
       el.mission.classList.toggle('hurry', m.t < 10);
     }
     const mult = comboMult(world);
-    set('chaos', `${t('CHAOS', 'בלגן')} ${world.chaos}   ${t('BEST', 'שיא')} ${best}${mult > 1 ? `   🔥 ${t('COMBO', 'קומבו')} x${mult}` : ''}`);
+    set('chaos', `${t('CHAOS', 'בלגן')} ${world.chaos}${touch ? '' : `   ${t('BEST', 'שיא')} ${best}`}${mult > 1 ? `   🔥 ${t('COMBO', 'קומבו')} x${mult}` : ''}`);
     set('money', `₪${world.money}`);
 
     // what can I do right now

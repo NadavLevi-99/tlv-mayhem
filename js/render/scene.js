@@ -268,7 +268,7 @@ export function createRenderer(canvas, map, opts = {}) {
       if (ev.type === 'shotgun') { for (let i = 0; i < 5; i++) puff('hot', ev.x, 1.3, ev.z, rnd(5), 1 + Math.random() * 2, rnd(5), 0.2, 0.12); shake = Math.max(shake, 0.2); }
     }
     if (bled.size > 300) bled.clear();
-    effects.update(world, dt, now, p.x, p.z);
+    effects.update(world, dt, now, p.x, p.z, camera.position);
 
     // bullet streaks, muzzle flashes, impacts, holes, tells, flying furniture (render/shootfx.js)
     for (const m of tracers) m.visible = false;

@@ -26,10 +26,12 @@ export function createAudio() {
     engine.osc.start();
 
     siren = { osc: ctx.createOscillator(), gain: ctx.createGain(), lfo: ctx.createOscillator(), depth: ctx.createGain() };
-    siren.osc.type = 'square'; siren.osc.frequency.value = 760; siren.gain.gain.value = 0;
-    siren.lfo.frequency.value = 0.7; siren.depth.gain.value = 180;
+    // a soft, far-away wail: a rounded tone through a filter, not a harsh buzz in your ear
+    siren.osc.type = 'triangle'; siren.osc.frequency.value = 640; siren.gain.gain.value = 0;
+    siren.lfo.frequency.value = 0.45; siren.depth.gain.value = 130;
+    siren.lp = ctx.createBiquadFilter(); siren.lp.type = 'lowpass'; siren.lp.frequency.value = 1100;
     siren.lfo.connect(siren.depth).connect(siren.osc.frequency);
-    siren.osc.connect(siren.gain).connect(master);
+    siren.osc.connect(siren.lp).connect(siren.gain).connect(master);
     siren.osc.start(); siren.lfo.start();
     car = createCarSound(ctx, master, noise);
     // the street echo: gunshots bounce off the buildings (a short feedback delay, darker each time)
@@ -219,7 +221,7 @@ export function createAudio() {
     const t = ctx.currentTime, on = !muted && ctx.state === 'running';
     engine.osc.frequency.setTargetAtTime(48 + Math.abs(speed) * 5.5, t, 0.08);
     engine.gain.gain.setTargetAtTime(0, t, 0.1);   // (the engine lives in carsound.js now)
-    siren.gain.gain.setTargetAtTime(on && chased ? 0.035 : 0, t, 0.3);
+    siren.gain.gain.setTargetAtTime(on && chased ? 0.016 : 0, t, 0.6);
   }
 
   // a hidden tab must go quiet: nothing else would turn the engine hum and siren off

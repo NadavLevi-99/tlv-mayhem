@@ -35,9 +35,10 @@ export function createIsraelHud(doc, toast) {
     if (now - actT > 150) {
       actT = now;
       const act = p.dead ? null : nearbyAction(world);
-      const text = act ? (touch ? '' : 'E: ') + t(act.en, act.he) : '';
+      // on a phone the blue button itself says what it does, so the line above it is only for plain information
+      const text = act && !(touch && act.type !== 'info') ? (touch ? '' : 'E: ') + t(act.en, act.he) : '';
       if (text !== lastText) { lastText = text; prompt.textContent = text; prompt.style.display = text ? 'block' : 'none'; }
-      const label = act && act.type !== 'info' ? (act.type === 'food' ? t('BUY', 'קנה') : act.type === 'garage' ? t('FIX', 'מוסך') : act.type === 'gym' ? t('GYM', 'כושר') : t('JOB', 'עבודה')) : '';
+      const label = act && act.type !== 'info' ? (touch ? t(act.en, act.he) : act.type === 'food' ? t('BUY', 'קנה') : act.type === 'garage' ? t('FIX', 'מוסך') : act.type === 'gym' ? t('GYM', 'כושר') : t('JOB', 'עבודה')) : '';
       if (btn && label !== lastBtn) { lastBtn = label; btn.hidden = !label; btn.textContent = label; }
     }
     for (const e of world.events) {

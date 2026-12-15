@@ -1,0 +1,67 @@
+/* Phones only (body.phone is set in js/hud.js): a calmer screen. Buttons show up only when they can do something. */
+.credits { font-size: 10px; opacity: .55; margin: 8px 0 0; }
+
+/* text: less of it. Rank and XP are in the pause menu; stars only when you are wanted */
+body.phone #rankline, body.phone #b-map { display: none; }
+body.phone:not(.wanted) #stars { display: none; }
+body.phone #weapon { font-size: 13px; }
+body.phone #mission { font-size: 13px; }
+body.phone #minimap { width: 96px; height: 96px; }
+body.phone #money { font-size: 14px; }
+body.phone #clock { font-size: 12px; }
+/* the map credit shows for the first seconds (and always on the start screen), then the street name takes its place */
+body.phone:not(.credit-on) #credit, body.phone.credit-on #street { display: none; }
+body.phone #street { top: auto; bottom: max(6px, env(safe-area-inset-bottom)); font-size: 12px; max-width: 92vw; overflow: hidden; text-overflow: ellipsis; }
+
+/* only what is useful right now */
+body.phone:not(.can-hit) #b-attack, body.phone:not(.has-bomb) #b-grenade, body.phone:not(.has-swap) #b-weapon,
+body.phone:not(.driving) #b-boost { display: none; }
+body.phone.driving:not(.more) #b-radio, body.phone.driving:not(.more) #b-cam { display: none; }
+#b-more { display: none !important; }
+body.phone.driving #b-more { display: block !important; }
+
+/* the thumb buttons: thinner, and none on top of another */
+body.phone .tb { border-width: 2px; border-color: rgba(255,255,255,.4); font-size: 12px; }
+body.phone #b-jump { width: 56px; height: 56px; right: calc(max(18px, env(safe-area-inset-right)) + 98px); bottom: 98px; }
+body.phone #b-weapon { width: 50px; height: 50px; bottom: 130px; }
+body.phone #b-reload { right: max(18px, env(safe-area-inset-right)); bottom: 190px; font-size: 10px; }
+body.phone #b-aim { width: 56px; height: 56px; right: calc(max(18px, env(safe-area-inset-right)) + 54px); bottom: 160px; }
+body.phone #b-grenade { width: 52px; height: 52px; right: calc(max(18px, env(safe-area-inset-right)) + 122px); bottom: 164px; }
+body.phone #b-boost { width: 52px; height: 52px; right: calc(max(18px, env(safe-area-inset-right)) + 154px); bottom: 86px; }
+/* the blue button says the whole thing ("Start Taxi shift"), so there is one of it and not two */
+body.phone #b-interact { width: auto; height: 44px; max-width: 80vw; padding: 0 18px; border-radius: 22px; left: 50%; right: auto; bottom: 232px; transform: translateX(-50%);
+  font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: rgba(20,80,150,.8); border-color: #5ec8f2; }
+
+/* driving: a smaller dial with the horn and ••• under it */
+body.phone #dash { width: 84px; height: 84px; top: calc(max(10px, env(safe-area-inset-top)) + 46px); }
+body.phone .tb.drv { height: 40px; width: 48px; font-size: 10px; top: calc(max(10px, env(safe-area-inset-top)) + 138px); }
+body.phone #b-more { left: calc(max(12px, env(safe-area-inset-left)) + 54px); }
+body.phone #b-radio { left: calc(max(12px, env(safe-area-inset-left)) + 108px); }
+body.phone #b-cam { left: calc(max(12px, env(safe-area-inset-left)) + 162px); }
+
+/* held upright */
+@media (max-width: 560px) {
+  body.phone #tc { top: calc(max(10px, env(safe-area-inset-top)) + 42px); max-width: calc(100vw - 132px); }
+
+  body.phone #dash { top: calc(max(10px, env(safe-area-inset-top)) + 176px); }
+  body.phone .tb.drv { top: calc(max(10px, env(safe-area-inset-top)) + 268px); }
+  /* beside the dial, so it does not cover your car */
+  body.phone #b-interact { left: auto; right: max(12px, env(safe-area-inset-right)); bottom: auto; top: calc(max(10px, env(safe-area-inset-top)) + 176px); transform: none; max-width: calc(100vw - 124px); }
+  body.phone #toast { left: 104px; right: 12px; top: calc(max(10px, env(safe-area-inset-top)) + 228px); transform: none; white-space: normal; text-align: center; font-size: 14px; }
+  #drivepop { top: calc(max(10px, env(safe-area-inset-top)) + 262px) !important; left: 60% !important; font-size: 18px !important; }
+  body.phone #xppop, body.phone.driving #xppop { left: 130px; top: calc(max(10px, env(safe-area-inset-top)) + 20px); }
+  body.phone #hint { bottom: 284px; }
+  body.phone #iprompt { bottom: 236px; }
+}
+/* the pause button sits beside the minimap both ways up */
+body.phone #b-pause { left: auto; right: calc(max(12px, env(safe-area-inset-right)) + 104px); }
+/* held sideways: the blue button goes to the empty middle at the bottom */
+@media (min-width: 561px) and (max-height: 500px) {
+  body.phone #b-interact { bottom: 34px; max-width: 34vw; }
+  body.phone #hint { bottom: 84px; }
+  body.phone #toast { top: 124px; }
+  body.phone #minimap { width: 80px; height: 80px; }
+  body.phone #b-reload { right: calc(max(18px, env(safe-area-inset-right)) + 182px); bottom: 142px; }
+  body.phone #b-aim { bottom: 154px; }
+  body.phone #tc { max-width: calc(100vw - 340px); }
+}

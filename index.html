@@ -7,6 +7,7 @@
 <title>TLV Mayhem</title>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="ui.css">
+<link rel="stylesheet" href="phone.css">
 <script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
 </head>
 <body>
@@ -46,6 +47,7 @@
   <button class="tb drv" id="b-horn" data-act="horn">BEEP</button>
   <button class="tb drv" id="b-radio" data-act="radio">RADIO</button>
   <button class="tb drv" id="b-cam" data-act="cam">CAM</button>
+  <button class="tb drv" id="b-more" aria-label="More">•••</button>
   <button class="tb" id="b-map" data-act="map">MAP</button>
   <div id="cross"></div>
 </div>
@@ -69,12 +71,14 @@
       <div data-he="<b>BOMB</b> רימון"><b>BOMB</b> throw grenade</div><div data-he="<b>SWAP</b> החלפת נשק (להחזיק: גלגל נשקים)"><b>SWAP</b> change weapon (hold: weapon wheel)</div><div data-he="<b>AIM</b> כיוון מדויק (לא חובה), <b>RELOAD</b> טעינה"><b>AIM</b> precise aim (optional), <b>RELOAD</b></div><div data-he="<b>הקשה על אויב</b> מכוון אליו"><b>Tap an enemy</b> to aim at them</div>
       <div data-he="<b>JUMP</b> קפיצה / בלם יד"><b>JUMP</b> jump / handbrake</div><div data-he="<b>NOS</b> ניטרו"><b>NOS</b> car nitro</div>
       <div data-he="<b>BUY / JOB / FIX</b> מופיע ליד דוכן, מוסך או במונית"><b>BUY / JOB / FIX</b> shows up at food stands, garages, in a taxi</div>
+      <div data-he="<b>הקשה על המפה הקטנה</b> פותחת את מפת העיר"><b>Tap the small map</b> opens the city map</div><div data-he="<b>•••</b> (ברכב) רדיו ומצלמה"><b>•••</b> (in a car) radio and camera</div>
     </div>
     <button id="play" disabled>Loading…</button>
     <button id="beach" class="small beachbtn" data-he="🏖 להתחיל בחוף גורדון">🏖 Start at the beach (Gordon)</button>
     <button id="lang" class="small" data-he="English">עברית</button>
     <button id="gfx" class="small"></button>
     <p id="err"></p>
+    <p class="credits">Map data © OpenStreetMap contributors · Tel Aviv-Yafo Municipality open data · © Overture Maps Foundation</p>
   </div>
 </div>
 <script type="module" src="js/main.js"></script>

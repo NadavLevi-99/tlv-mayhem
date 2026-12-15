@@ -77,6 +77,11 @@ async function boot() {
     if (!running || document.hidden || !(dt > 0)) { if (!running) view.draw(world, input.state.camYaw + t * 0.05, 0.016); return; }
     if (prog.paused) { audio.vehicle(null, 0); prog.idle(frameDt); return; }   // the pause menu: nothing moves
     prog.look(input.state);   // camera speed / invert from the settings
+    // a button that has just left the phone screen cannot be let go of, so let go of it here
+    if (document.body.classList.contains('phone')) {
+      if (!document.body.classList.contains('can-hit')) input.state.attackHeld = false;
+      if (!world.player.inVehicle) input.state.boostHeld = input.state.hornHeld = false;
+    }
     const inp = input.read(dt);
     if (inp.map) { if (cityMap.isOpen) cityMap.close(); else openMap(); }
     if (cityMap.isOpen) { audio.vehicle(null, 0); return; }

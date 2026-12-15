@@ -34,7 +34,7 @@ export function createEffects(scene, map, sharp) {
     grav[i] = rise[i] ? -1.5 : kind === 'ember' ? 3 : 9;
     col[i] = KIND[kind] ?? 0xffffff;
   }
-  function stepParts(dt) {
+  function stepParts(dt, eye) {
     for (let i = 0; i < np; i++) {
       life[i] -= dt;
       if (life[i] <= 0) {
@@ -47,7 +47,9 @@ export function createEffects(scene, map, sharp) {
       if (rise[i]) { vx[i] *= 1 - dt * 0.6; vz[i] *= 1 - dt * 0.6; }
       px[i] += vx[i] * dt; py[i] = Math.max(0.05, py[i] + vy[i] * dt); pz[i] += vz[i] * dt;
       const k = life[i] / max[i];
-      const s = size[i] * (rise[i] ? 1.6 - k * 0.8 : 0.3 + k * 0.7);
+      let s = size[i] * (rise[i] ? 1.6 - k * 0.8 : 0.3 + k * 0.7);
+      // smoke right in front of the camera would fill the screen with big grey boxes: it shrinks away there
+      if (rise[i] && eye) s *= Math.max(0, Math.min(1, (Math.hypot(px[i] - eye.x, py[i] - eye.y, pz[i] - eye.z) - 2.5) / 6));
       M.makeScale(s, s, s); M.setPosition(px[i], py[i], pz[i]);
       pm.setMatrixAt(i, M);
       // fire cools to red and then dark as it dies
@@ -218,9 +220,9 @@ export function createEffects(scene, map, sharp) {
     }
   }
 
-  function update(world, dt, now, px, pz) {
+  function update(world, dt, now, px, pz, eye) {
     stepSmoke(world, dt, px, pz);
-    stepParts(dt);
+    stepParts(dt, eye);
     stepDecals(now);
     stepDebris(dt);
     stepBlasts(dt);
