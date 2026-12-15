@@ -1,6 +1,6 @@
 // Text and the minimap on top of the 3D view.
 import { heatLevel, comboMult } from './sim/score.js';
-import { nearestRoad, segsNear, zoneAt, ZONES, shopNear } from './sim/map.js';
+import { nearestRoad, segsNear, shopNear } from './sim/map.js';
 import { createIsraelHud } from './israelhud.js';
 import { t } from './lang.js';
 import { createDash } from './dash.js';
@@ -40,9 +40,7 @@ export function createHud(doc = document) {
 
   // phones: only the buttons that can do something right now are on the screen (the rules are in phone.css)
   const cls = (name, on) => { if (last['c-' + name] !== on) { last['c-' + name] = on; doc.body.classList.toggle(name, on); } };
-  let moreUntil = 0, creditUntil = 0;
-  $('b-more')?.addEventListener('pointerdown', () => { moreUntil = performance.now() < moreUntil ? 0 : performance.now() + 6000; });
-  for (const id of ['b-radio', 'b-cam']) $(id)?.addEventListener('pointerdown', () => { moreUntil = performance.now() + 6000; });
+  let creditUntil = 0, streetWas = '', streetUntil = 0, nearCar = false;
   function phoneButtons(p, touch) {
     const v = p.inVehicle, now = performance.now();
     cls('phone', !!touch);
@@ -52,7 +50,9 @@ export function createHud(doc = document) {
     cls('can-hit', !v || !!v.T.tank || !['fist', 'bat'].includes(p.weapon));   // from a car you can only shoot
     cls('has-bomb', p.weapons.grenades > 0);
     cls('has-swap', Object.keys(p.weapons).some((w) => w !== 'fist' && w !== 'grenades' && p.weapons[w] > 0));
-    cls('more', now < moreUntil);
+    cls('can-car', !!v || nearCar);
+    const use = v ? t('OUT', 'לצאת') : t('CAR', 'רכב'), jump = v ? t('DRIFT', 'דריפט') : t('JUMP', 'קפיצה');
+    if (last.useB !== use) { last.useB = use; $('b-use').textContent = use; $('b-jump').textContent = jump; }
   }
 
   function update(world, camYaw, touch) {
@@ -91,11 +91,13 @@ export function createHud(doc = document) {
 
     // what can I do right now
     let hint = '';
+    nearCar = false;
     if (!p.dead) {
-      if (v && v.burning) hint = touch ? t('GET OUT! (CAR)', 'צא! (CAR)') : t('GET OUT! (F)', 'צא! (F)');
+      if (v && v.burning) hint = touch ? t('GET OUT!', 'צא מהרכב!') : t('GET OUT! (F)', 'צא! (F)');
       else if (!v) {
         const reach = world.vehicles.some((c) => !c.dead && Math.hypot(c.x - p.x, c.z - p.z) < Math.max(3, c.T.len / 2 + 1.5));
-        if (reach) hint = touch ? t('CAR: take it', 'CAR: קח אותו') : t('F: take it', 'F: קח אותו');
+        nearCar = reach;   // (on a phone the CAR button itself appears)
+        if (reach && !touch) hint = t('F: take it', 'F: קח אותו');
         else if (world.bustT > 0) hint = t('They are arresting you: move!', 'עוצרים אותך: תזוז!');
       }
     }
@@ -132,16 +134,18 @@ export function createHud(doc = document) {
       const n = nearestRoad(world.map, p.x, p.z);
       // a bare number is a road code, not a name people use; Hebrew is isolated so it doesn't scramble the English
       const named = n && n.d < 30 && n.road.name && !/^\d+$/.test(n.road.name);
-      const street = named ? n.road.name + (n.road.nameHe && n.road.nameHe !== n.road.name ? ' · \u2067' + n.road.nameHe + '\u2069' : '') : '';
-      const zone = world.map.origin ? ZONES[zoneAt(world.map, p.x, p.z)] : null;   // the neighbourhood you are in
+      const street = named ? t(n.road.name, n.road.nameHe) : '';
       // at a shop's door: its real name; in a famous place: the place's name (sim/places.js map.places)
       const shop = !p.inVehicle && shopNear(world.map, p.x, p.z, 2.6);
       const shopName = shop && (shop.name || shop.nameHe) ? '\u2067' + (shop.nameHe && shop.name ? shop.nameHe + ' · ' + shop.name : shop.nameHe || shop.name) + '\u2069' : '';
       let place = null;
       let pd = 1;
       for (const q of world.map.places || []) { const d = q.r > 0 ? Math.hypot(q.x - p.x, q.z - p.z) / q.r : 2; if (d < pd) { pd = d; place = q; } }
-      const where = place ? t(place.name, place.nameHe) : zone ? t(zone[0], zone[1]) : '';
-      set('street', (shopName ? shopName + '  —  ' : '') + street + (where ? (street ? '  —  ' : '') + where : ''));
+      const where = place ? t(place.name, place.nameHe) : '';
+      // shown for a few seconds when it changes, not all the time
+      const line = [shopName, street, where !== street ? where : ''].filter(Boolean).join('  —  ');
+      if (line !== streetWas) { streetWas = line; streetUntil = tNow + 4000; if (line) set('street', line); }
+      el.street.style.opacity = line && tNow < streetUntil ? 1 : 0;
     }
     isr.update(world, touch);
     if (tNow - mapT > 120) { mapT = tNow; drawMap(world, camYaw); }

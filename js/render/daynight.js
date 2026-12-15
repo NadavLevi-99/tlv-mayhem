@@ -40,18 +40,18 @@ export function moonDir(h) {
 // keyI: its strength; hemi: sky fill / ground bounce; night: 0 by day, 1 at night (lamps, windows, stars);
 // exp: exposure; sat/warm/con: colour grading; bloom: how much bright things glow.
 const KEYS = [
-  { h: 0, sky: 0x050b1c, hor: 0x16223a, key: 0x8fa6d8, keyI: 0.45, hs: 0x2a3d66, hg: 0x141a24, hemiI: 0.95, night: 1, exp: 1.05, sat: 0.85, warm: -0.6, con: 1.06, bloom: 1.0, sun: 0 },
-  { h: 4.6, sky: 0x08112a, hor: 0x1d2b48, key: 0x8fa6d8, keyI: 0.4, hs: 0x2c4068, hg: 0x161c26, hemiI: 0.95, night: 1, exp: 1.05, sat: 0.85, warm: -0.6, con: 1.06, bloom: 1.0, sun: 0 },
-  { h: 5.4, sky: 0x2b3f6e, hor: 0xd88a6a, key: 0xff9a5c, keyI: 0.15, hs: 0x5a6a96, hg: 0x3a3030, hemiI: 1.1, night: 0.7, exp: 1.0, sat: 0.95, warm: 0.4, con: 1.05, bloom: 0.8, sun: 0.5 },
+  { h: 0, sky: 0x050b1c, hor: 0x16223a, key: 0x8fa6d8, keyI: 0.45, hs: 0x5a74a8, hg: 0x5a6478, hemiI: 3.4, night: 1, exp: 1.9, sat: 0.85, warm: -0.6, con: 1.06, bloom: 1.0, sun: 0 },
+  { h: 4.6, sky: 0x08112a, hor: 0x1d2b48, key: 0x8fa6d8, keyI: 0.4, hs: 0x5a74a8, hg: 0x5a6478, hemiI: 3.4, night: 1, exp: 1.9, sat: 0.85, warm: -0.6, con: 1.06, bloom: 1.0, sun: 0 },
+  { h: 5.4, sky: 0x2b3f6e, hor: 0xd88a6a, key: 0xff9a5c, keyI: 0.15, hs: 0x7a8ab4, hg: 0x5a5050, hemiI: 2.3, night: 0.7, exp: 1.4, sat: 0.95, warm: 0.4, con: 1.05, bloom: 0.8, sun: 0.5 },
   { h: 6.3, sky: 0x4f86c6, hor: 0xffc49a, key: 0xffb070, keyI: 1.3, hs: 0x9bb6dc, hg: 0x8a7a68, hemiI: 1.4, night: 0.15, exp: 1.0, sat: 1.05, warm: 0.6, con: 1.05, bloom: 0.55, sun: 1 },
   { h: 8, sky: 0x3d8fdc, hor: 0xd6e8f2, key: 0xfff0d6, keyI: 2.3, hs: 0xcfe2f4, hg: 0xd2c8b8, hemiI: 1.75, night: 0, exp: 0.95, sat: 1.06, warm: 0.15, con: 1.04, bloom: 0.35, sun: 1 },
   { h: 12.5, sky: 0x3a8ee0, hor: 0xd8ebf5, key: 0xfff4e2, keyI: 2.6, hs: 0xd6e6f6, hg: 0xd9d2c6, hemiI: 1.8, night: 0, exp: 0.92, sat: 1.06, warm: 0.1, con: 1.05, bloom: 0.3, sun: 1 },
   { h: 16.3, sky: 0x3f8cd8, hor: 0xdfe8ee, key: 0xffe8c4, keyI: 2.45, hs: 0xd0e0f0, hg: 0xd6c9b4, hemiI: 1.7, night: 0, exp: 0.94, sat: 1.08, warm: 0.3, con: 1.05, bloom: 0.35, sun: 1 },
   { h: 18.1, sky: 0x4a7fc0, hor: 0xffcf96, key: 0xffb068, keyI: 2.3, hs: 0xb8c8e0, hg: 0xc8a88a, hemiI: 1.45, night: 0.05, exp: 0.98, sat: 1.14, warm: 0.85, con: 1.07, bloom: 0.55, sun: 1 },
-  { h: 19.0, sky: 0x3a5c9c, hor: 0xff8f5a, key: 0xff7a3c, keyI: 1.1, hs: 0x8a90b8, hg: 0x8a6a5a, hemiI: 1.15, night: 0.35, exp: 1.02, sat: 1.15, warm: 0.9, con: 1.07, bloom: 0.8, sun: 0.8 },
-  { h: 19.7, sky: 0x1e2c5a, hor: 0x9a6070, key: 0x9aa6d8, keyI: 0.12, hs: 0x4a5684, hg: 0x2e2a34, hemiI: 1.0, night: 0.8, exp: 1.05, sat: 0.95, warm: 0.0, con: 1.06, bloom: 1.0, sun: 0.2 },
-  { h: 20.6, sky: 0x0a1430, hor: 0x24304e, key: 0x8fa6d8, keyI: 0.4, hs: 0x2e4270, hg: 0x161c28, hemiI: 0.95, night: 1, exp: 1.05, sat: 0.85, warm: -0.6, con: 1.06, bloom: 1.0, sun: 0 },
-  { h: 24, sky: 0x050b1c, hor: 0x16223a, key: 0x8fa6d8, keyI: 0.45, hs: 0x2a3d66, hg: 0x141a24, hemiI: 0.95, night: 1, exp: 1.05, sat: 0.85, warm: -0.6, con: 1.06, bloom: 1.0, sun: 0 },
+  { h: 19.0, sky: 0x3a5c9c, hor: 0xff8f5a, key: 0xff7a3c, keyI: 1.1, hs: 0xa4aacc, hg: 0xa08478, hemiI: 2.2, night: 0.35, exp: 1.3, sat: 1.15, warm: 0.9, con: 1.07, bloom: 0.8, sun: 0.8 },
+  { h: 19.7, sky: 0x1e2c5a, hor: 0x9a6070, key: 0x9aa6d8, keyI: 0.12, hs: 0x7886b4, hg: 0x585260, hemiI: 2.9, night: 0.8, exp: 1.7, sat: 0.95, warm: 0.0, con: 1.06, bloom: 1.0, sun: 0.2 },
+  { h: 20.6, sky: 0x0a1430, hor: 0x24304e, key: 0x8fa6d8, keyI: 0.4, hs: 0x5a74a8, hg: 0x5a6478, hemiI: 3.4, night: 1, exp: 1.9, sat: 0.85, warm: -0.6, con: 1.06, bloom: 1.0, sun: 0 },
+  { h: 24, sky: 0x050b1c, hor: 0x16223a, key: 0x8fa6d8, keyI: 0.45, hs: 0x5a74a8, hg: 0x5a6478, hemiI: 3.4, night: 1, exp: 1.9, sat: 0.85, warm: -0.6, con: 1.06, bloom: 1.0, sun: 0 },
 ];
 const COLOR_KEYS = ['sky', 'hor', 'key', 'hs', 'hg'];
 const NUM_KEYS = ['keyI', 'hemiI', 'night', 'exp', 'sat', 'warm', 'con', 'bloom', 'sun'];

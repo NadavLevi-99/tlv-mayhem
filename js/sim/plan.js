@@ -28,7 +28,7 @@ const hash = (a, b) => { const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.54
 
 // ---- neighbourhoods ----
 export const ZONES = {
-  center: ['White City', 'העיר הלבנה'], jaffa: ['Jaffa', 'יפו'], nevetzedek: ['Neve Tzedek', 'נווה צדק'],
+  center: ['City Center', 'מרכז העיר'], jaffa: ['Jaffa', 'יפו'], nevetzedek: ['Neve Tzedek', 'נווה צדק'],
   florentin: ['Florentin', 'פלורנטין'], kerem: ['Kerem HaTeimanim', 'כרם התימנים'], sarona: ['Sarona', 'שרונה'],
   towers: ['Business District', 'מרכז העסקים'], north: ['Old North', 'הצפון הישן'], namal: ['Tel Aviv Port', 'נמל תל אביב'],
 };

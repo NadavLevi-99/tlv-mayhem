@@ -131,7 +131,7 @@ export function createGfx(canvas, map, opts = {}) {
 
     if (S.post) {
       grade.exposure = s.exp; grade.bloom = 0.25 + s.bloom * 0.55; grade.threshold = 1.0 - night * 0.35;
-      grade.sat = s.sat; grade.con = s.con; grade.warm = s.warm; grade.vig = 0.2 + night * 0.15;
+      grade.sat = s.sat; grade.con = s.con; grade.warm = s.warm; grade.vig = 0.2;
       grade.lift[0] = Math.max(0, s.warm) * 0.012; grade.lift[1] = 0.004 * night; grade.lift[2] = 0.025 * night;
       post.render(scene, camera, grade, clock);
     } else {

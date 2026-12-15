@@ -12,6 +12,7 @@ import { stepProps } from './props.js';
 import { stepHeli } from './heli.js';
 import { stepMissions, newStats } from './missions.js';
 import { stepCats } from './cats.js';
+import { stepCast } from './cast.js';
 import { stepLife } from './life.js';
 import { stepFire } from './fire.js';
 import { stepIsrael } from './israel.js';
@@ -142,7 +143,7 @@ export function step(world, input, dt) {
   stepIsrael(world, input, dt);
   stepFire(world, dt);
   stepPickups(world);
-  if (world.autoSpawn) stepSpawn(world, dt);
+  if (world.autoSpawn) { stepSpawn(world, dt); stepCast(world, dt); }
 
   if (!p.dead) {
     if (world.busted) killPlayer(world, 'busted');

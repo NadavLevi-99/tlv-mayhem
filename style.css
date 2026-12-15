@@ -115,3 +115,5 @@ body.driving .tb.drv { display: block; }
 #hud::before { content: ''; position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity .25s;
   background: radial-gradient(ellipse at center, rgba(60,170,255,0) 55%, rgba(60,170,255,.32) 100%); }
 body.boost #hud::before { opacity: 1; }
+
+#street { transition: opacity .4s; }

@@ -147,6 +147,7 @@ export function createProgressUI({ world, input, audio, hud, view, canvas, isTou
           <div class="pm-grid">
           ${btn('resume', t('▶ Resume', 'המשך ◀'), 'big go')}
           ${cityMap ? btn('map', t('🗺 City map', '🗺 מפת העיר')) : ''}
+          ${world.player.inVehicle ? btn('radio', t('📻 Next station', '📻 תחנה הבאה')) + btn('cam', t('🎥 Camera', '🎥 מצלמה')) : ''}
           ${btn('shop', t('🛒 Shop', '🛒 חנות'))}
           ${btn('wardrobe', t('👕 Wardrobe', '👕 ארון בגדים'))}
           ${btn('ach', t(`🏆 Achievements ${Object.keys(prog.ach).length}/${ACHIEVEMENTS.length}`, `🏆 הישגים ${Object.keys(prog.ach).length}/${ACHIEVEMENTS.length}`))}
@@ -159,6 +160,8 @@ export function createProgressUI({ world, input, audio, hud, view, canvas, isTou
       wire: () => on('.pm-btn', (el) => {
         const a = el.dataset.act;
         if (a === 'resume') resume();
+        else if (a === 'radio') { resume(); hud.toast(audio.nextStation(), 2.2); }
+        else if (a === 'cam') { input.state.camMode = ((input.state.camMode || 0) + 1) % 3; resume(); }
         else if (a === 'map') { resume(); openMap && openMap(); }
         else show(a);
       }),

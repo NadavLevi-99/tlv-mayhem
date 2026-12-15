@@ -52,6 +52,10 @@ async function boot() {
   const cityMap = createCityMap(document, map, { toast: hud.toast, onClose: () => { input.reset(); if (!isTouch && running) canvas.requestPointerLock?.(); } });
   const openMap = () => { if (!running) return; document.exitPointerLock?.(); cityMap.open(world); };
   hud.onMapTap = openMap;
+  // phones: the speed dial is the horn
+  const dial = $('dash');
+  dial.addEventListener('pointerdown', (e) => { e.preventDefault(); input.state.hornHeld = true; });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) dial.addEventListener(ev, () => { input.state.hornHeld = false; });
   const CAMS = [['Chase camera', 'מצלמה רגילה'], ['Far camera', 'מצלמה רחוקה'], ['Driver view', 'מבט נהג']];
   input.state.camYaw = world.camYaw;
   addEventListener('resize', view.resize);

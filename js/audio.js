@@ -7,14 +7,34 @@ export function createAudio() {
   let ctx = null, master = null, noise = null, engine = null, siren = null, muted = false, car = null, radio = null, radioOut = null;
   const vol = { sfx: 1, music: 1 };   // set from the settings menu (ui/menu.js)
 
+  const LOUD = matchMedia('(pointer: coarse)').matches ? 1 : 0.5;   // a phone's little speaker needs more
+  // iPhones treat web sound like a ringtone: the silent switch turns it off. Saying "this is playback" (like a video) keeps it on.
+  function playback() {
+    try { if (navigator.audioSession) { navigator.audioSession.type = 'playback'; return; } } catch { /* older iOS */ }
+    if (!/iP(hone|ad|od)/.test(navigator.userAgent)) return;
+    // older iOS: a silent looping clip has the same effect
+    const n = 4000, b = new Uint8Array(44 + n).fill(128), d = new DataView(b.buffer);
+    [[0, 'RIFF'], [8, 'WAVE'], [12, 'fmt '], [36, 'data']].forEach(([o, s]) => { for (let i = 0; i < 4; i++) b[o + i] = s.charCodeAt(i); });
+    d.setUint32(4, 36 + n, true); d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, 1, true);
+    d.setUint32(24, 8000, true); d.setUint32(28, 8000, true); d.setUint16(32, 1, true); d.setUint16(34, 8, true); d.setUint32(40, n, true);
+    const el = new Audio(URL.createObjectURL(new Blob([b], { type: 'audio/wav' })));
+    el.loop = true; el.play().catch(() => {});
+  }
+  // a phone may stop the sound (a call, another app, a locked screen) and only lets a touch start it again
+  for (const ev of ['pointerup', 'touchend', 'keydown']) addEventListener(ev, () => { if (ctx && ctx.state !== 'running' && !document.hidden) ctx.resume?.().catch(() => {}); }, true);
+
   function unlock() {
     if (ctx) { ctx.resume?.(); return; }
+    playback();
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
     ctx = new AC();
+    ctx.resume?.();
+    const limit = ctx.createDynamicsCompressor();   // louder, without crackling when a lot happens at once
+    limit.connect(ctx.destination);
     master = ctx.createGain();
-    master.gain.value = 0.5 * vol.sfx;
-    master.connect(ctx.destination);
+    master.gain.value = LOUD * vol.sfx;
+    master.connect(limit);
     const len = ctx.sampleRate;
     noise = ctx.createBuffer(1, len, ctx.sampleRate);
     const d = noise.getChannelData(0);
@@ -38,7 +58,7 @@ export function createAudio() {
     echo = { inp: ctx.createGain(), d: ctx.createDelay(1), fb: ctx.createGain(), lp: ctx.createBiquadFilter() };
     echo.inp.gain.value = 0.35; echo.d.delayTime.value = 0.17; echo.fb.gain.value = 0.38; echo.lp.type = 'lowpass'; echo.lp.frequency.value = 1500;
     echo.inp.connect(echo.d); echo.d.connect(echo.lp); echo.lp.connect(echo.fb); echo.fb.connect(echo.d); echo.lp.connect(master);
-    radioOut = ctx.createGain(); radioOut.gain.value = 0.5 * vol.music; radioOut.connect(ctx.destination);   // the radio's own volume (settings menu)
+    radioOut = ctx.createGain(); radioOut.gain.value = LOUD * vol.music; radioOut.connect(limit);   // the radio's own volume (settings menu)
     radio = createRadio(ctx, radioOut, noise);
   }
 
@@ -242,8 +262,8 @@ export function createAudio() {
   // volumes from the settings menu (0..1); ctx/out let the progress UI play its own short jingles
   function setVolume(sfx, music) {
     vol.sfx = sfx; vol.music = music;
-    if (master) master.gain.setTargetAtTime(0.5 * sfx, ctx.currentTime, 0.05);
-    if (radioOut) radioOut.gain.setTargetAtTime(0.5 * music, ctx.currentTime, 0.05);
+    if (master) master.gain.setTargetAtTime(LOUD * sfx, ctx.currentTime, 0.05);
+    if (radioOut) radioOut.gain.setTargetAtTime(LOUD * music, ctx.currentTime, 0.05);
   }
   return { unlock, play, ambient, vehicle, nextStation, setVolume, toggleMute: () => (muted = !muted), get muted() { return muted; }, get ctx() { return ctx; }, get out() { return master; } };
 }
