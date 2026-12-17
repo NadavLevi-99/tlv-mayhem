@@ -5,41 +5,71 @@ import * as THREE from 'three';
 import { coastAt, onRoad, buildingAt, shoreAt } from '../sim/map.js';
 import { SHOP_KINDS, STYLE } from '../sim/plan.js';
 import { buildAtlas, atlasMaterial, signBoard, shopSignPool, housePlatePool, SHOP_LOOK } from './citytex.js';
+import { bakeAO } from './citylook.js';
+import { OFF } from '../debug.js';
 
 const CHUNK = 260, GF = 3.6, FLOOR = 3.2, DETAIL = 70, TALL = 45;
+// Each square is cut into TILES x TILES pieces for drawing: only the pieces in front of the camera and inside the haze
+// are drawn, and only the ones near you are drawn into the sun's shadow (the square is still built as one).
+const TILES = 2, TILE = CHUNK / TILES;
+const BUILD_MS = 3;   // building squares ahead of you: at most this many milliseconds a frame
 const C = (hex) => new THREE.Color(hex);
 const hash = (a, b) => { const v = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return v - Math.floor(v); };
 
-// a growing pile of triangles (typed arrays: much faster than pushing into plain arrays)
+// a growing pile of triangles (typed arrays: much faster than pushing into plain arrays). Flat-shaded: each triangle's
+// normal is worked out as it is added, and the outline (bounding box) is kept up to date, so making the mesh at the
+// end is a copy. Finished piles go back to a pool and are reused, so building squares makes little garbage.
+const POOL = { t: [], f: [] };
 class Batch {
-  constructor(textured) { this.n = 0; this.cap = 256; this.pos = new Float32Array(this.cap * 3); this.col = new Float32Array(this.cap * 3); this.uv = textured ? new Float32Array(this.cap * 2) : null; this.cell = textured ? new Float32Array(this.cap * 4) : null; }
+  static get(textured) { const b = POOL[textured ? 't' : 'f'].pop(); if (b) { b.reset(); return b; } return new Batch(textured); }
+  constructor(textured) {
+    this.cap = 1024; this.pos = new Float32Array(this.cap * 3); this.col = new Float32Array(this.cap * 3); this.nrm = new Float32Array(this.cap * 3);
+    this.uv = textured ? new Float32Array(this.cap * 2) : null; this.cell = textured ? new Float32Array(this.cap * 4) : null;
+    this.reset();
+  }
+  reset() { this.n = 0; this.x0 = this.y0 = this.z0 = Infinity; this.x1 = this.y1 = this.z1 = -Infinity; }
   grow() {
     this.cap *= 2;
     const g = (a, k) => { const b = new Float32Array(this.cap * k); b.set(a); return b; };
-    this.pos = g(this.pos, 3); this.col = g(this.col, 3);
+    this.pos = g(this.pos, 3); this.col = g(this.col, 3); this.nrm = g(this.nrm, 3);
     if (this.uv) { this.uv = g(this.uv, 2); this.cell = g(this.cell, 4); }
   }
   v(p, color, u, cell) {
     if (this.n >= this.cap) this.grow();
-    const i = this.n++, P = this.pos, Cc = this.col;
-    P[i * 3] = p[0]; P[i * 3 + 1] = p[1]; P[i * 3 + 2] = p[2];
+    const i = this.n++, P = this.pos, Cc = this.col, x = p[0], y = p[1], z = p[2];
+    P[i * 3] = x; P[i * 3 + 1] = y; P[i * 3 + 2] = z;
+    if (x < this.x0) this.x0 = x; if (x > this.x1) this.x1 = x;
+    if (y < this.y0) this.y0 = y; if (y > this.y1) this.y1 = y;
+    if (z < this.z0) this.z0 = z; if (z > this.z1) this.z1 = z;
     Cc[i * 3] = color.r; Cc[i * 3 + 1] = color.g; Cc[i * 3 + 2] = color.b;
-    if (this.uv) { this.uv[i * 2] = u[0]; this.uv[i * 2 + 1] = u[1]; this.cell.set(cell, i * 4); }
+    if (this.uv) { this.uv[i * 2] = u[0]; this.uv[i * 2 + 1] = u[1]; const C4 = this.cell, j = i * 4; C4[j] = cell[0]; C4[j + 1] = cell[1]; C4[j + 2] = cell[2]; C4[j + 3] = cell[3]; }
   }
-  tri(a, b, c, color, ua, ub, uc, cell) { this.v(a, color, ua, cell); this.v(b, color, ub, cell); this.v(c, color, uc, cell); }
+  tri(a, b, c, color, ua, ub, uc, cell) {
+    this.v(a, color, ua, cell); this.v(b, color, ub, cell); this.v(c, color, uc, cell);
+    // the face normal, as three.js computeVertexNormals makes it: (c - b) x (a - b)
+    const ex = c[0] - b[0], ey = c[1] - b[1], ez = c[2] - b[2], fx = a[0] - b[0], fy = a[1] - b[1], fz = a[2] - b[2];
+    let nx = ey * fz - ez * fy, ny = ez * fx - ex * fz, nz = ex * fy - ey * fx;
+    const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    if (l > 0) { nx /= l; ny /= l; nz /= l; }
+    const N = this.nrm, j = (this.n - 3) * 3;
+    N[j] = N[j + 3] = N[j + 6] = nx; N[j + 1] = N[j + 4] = N[j + 7] = ny; N[j + 2] = N[j + 5] = N[j + 8] = nz;
+  }
   quad(a, b, c, d, color, ua, ub, uc, ud, cell) { this.tri(a, b, c, color, ua, ub, uc, cell); this.tri(a, c, d, color, ua, uc, ud, cell); }
   mesh(material) {
     const g = new THREE.BufferGeometry(), n = this.n;
     g.setAttribute('position', new THREE.BufferAttribute(this.pos.slice(0, n * 3), 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(this.nrm.slice(0, n * 3), 3));
     g.setAttribute('color', new THREE.BufferAttribute(this.col.slice(0, n * 3), 3));
     if (this.uv) {
       g.setAttribute('uv', new THREE.BufferAttribute(this.uv.slice(0, n * 2), 2));
       g.setAttribute('cell', new THREE.BufferAttribute(this.cell.slice(0, n * 4), 4));
     }
-    g.computeVertexNormals();
-    g.computeBoundingSphere();
+    g.boundingBox = new THREE.Box3(new THREE.Vector3(this.x0, this.y0, this.z0), new THREE.Vector3(this.x1, this.y1, this.z1));
+    g.boundingSphere = g.boundingBox.getBoundingSphere(new THREE.Sphere());
+    if (material.isMeshLambertMaterial) bakeAO(g);   // (render/citylook.js; done here, a piece at a time, not all at once later)
     const m = new THREE.Mesh(g, material);
     m.matrixAutoUpdate = false;
+    POOL[this.uv ? 't' : 'f'].push(this);   // (done with it: reused for the next pile)
     return m;
   }
 }
@@ -96,20 +126,32 @@ export function buildCity(map) {
   // Signs and plates are only asked for while a chunk is built; their pictures are painted (and their meshes made) only
   // when the chunk is near you, and given back when you leave, so the two sign pictures never run out.
   //   pool 'shop' | 'plate', key: what is painted, args: for the painter, quads: [[a,b,c,d]...], band: a quad in the board's colour
-  const signReq = (pool, key, args, quads, band) => CUR.req.push({ pool, key, args, quads, band });
+  const signReq = (pool, key, args, quads, band) => CUR.req.push({ pool, key, args, quads, band, tile: CUR.tile || 0 });
   const POOLS = { shop: shopSigns, plate: housePlates };
-  function makeSigns(reqs) {
-    const bs = { shop: new Batch(true), plate: new Batch(true) }, taken = [];
+  // (a generator: painting a few dozen signs takes a while, so it is spread over frames, ~1.5 ms each; `taken` is kept
+  // by the caller so the slots can be given back if the square goes away half way)
+  function* makeSigns(reqs, ch, taken = []) {
+    const bs = {};
+    let t = performance.now();
     for (const r of reqs) {
+      if (ch && performance.now() - t > 1.5) { yield; t = performance.now(); }
+      if (r.pool === 'shop' ? OFF.signs : OFF.plates) continue;   // (debug switchboard, js/debug.js)
       const pool = POOLS[r.pool], uv = pool.take(r.key, ...r.args);
       if (!uv) continue;
       taken.push([r.pool, r.key]);
-      for (const q of r.quads) slotQuad(bs[r.pool], q[0], q[1], q[2], q[3], uv);
-      if (r.band) { const pt = [uv[0] + uv[2] * 0.03, uv[1] + uv[3] * 0.85]; bs[r.pool].quad(r.band[0], r.band[1], r.band[2], r.band[3], C(0xffffff), pt, pt, pt, pt, [0, 0, 1, 1]); }
+      const b = bs[r.pool + '#' + r.tile] || (bs[r.pool + '#' + r.tile] = Batch.get(true));
+      for (const q of r.quads) slotQuad(b, q[0], q[1], q[2], q[3], uv);
+      if (r.band) { const pt = [uv[0] + uv[2] * 0.03, uv[1] + uv[3] * 0.85]; b.quad(r.band[0], r.band[1], r.band[2], r.band[3], C(0xffffff), pt, pt, pt, pt, [0, 0, 1, 1]); }
     }
     shopSigns.flush(); housePlates.flush();
     const meshes = [];
-    for (const [name, b] of Object.entries(bs)) if (b.n) { const m = b.mesh(mats[name === 'shop' ? 'shopsign' : 'plate']); m.name = name; group.add(m); meshes.push(m); }
+    for (const [key, b] of Object.entries(bs)) {
+      if (!b.n) continue;
+      const [name, tile] = key.split('#'), m = b.mesh(mats[name === 'shop' ? 'shopsign' : 'plate']);
+      m.name = name; m.userData.kind = 3;
+      if (ch) { m.userData.tb = tileBox(ch, +tile); m.visible = false; }   // (the towers' signs have no square: always there)
+      group.add(m); meshes.push(m);
+    }
     return { meshes, taken };
   }
   function freeSigns(sg) {
@@ -119,19 +161,26 @@ export function buildCity(map) {
   const cell = (name) => cells[name] || cells.concrete;
 
   // ---- chunk bookkeeping: drawing jobs are filed by position and run when the chunk is needed ----
-  const chunks = new Map();
+  const chunks = new Map(), chunkList = [];
   const job = (x, z, fn) => {
     const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK), k = cx + ',' + cz;
     let ch = chunks.get(k);
-    if (!ch) chunks.set(k, ch = { cx, cz, x: (cx + 0.5) * CHUNK, z: (cz + 0.5) * CHUNK, jobs: [], fjobs: [], meshes: null, plates: [] });
-    ch.jobs.push(fn);
+    if (!ch) chunkList.push(ch = { cx, cz, x: (cx + 0.5) * CHUNK, z: (cz + 0.5) * CHUNK, jobs: [], jt: [], fjobs: [], ft: [], meshes: null, plates: [] }), chunks.set(k, ch);
+    ch.jobs.push(fn); ch.jt.push(tileOf(ch, x, z));
     return ch;
   };
+  // which piece of its square a point is in, and that piece's outline on the ground [x0, z0, x1, z1]
+  const tileOf = (ch, x, z) => Math.min(TILES - 1, Math.max(0, Math.floor((x - ch.cx * CHUNK) / TILE))) + TILES * Math.min(TILES - 1, Math.max(0, Math.floor((z - ch.cz * CHUNK) / TILE)));
+  const tileBox = (ch, t) => { const x0 = ch.cx * CHUNK + (t % TILES) * TILE, z0 = ch.cz * CHUNK + Math.floor(t / TILES) * TILE; return [x0, z0, x0 + TILE, z0 + TILE]; };
   // street furniture goes in its own small layer per square, so it can be redrawn when something breaks
   // (the shooting builder's sim/debris.js sets .broken / .glassBroken on map items; group.userData.refurnish below)
-  const fjob = (x, z, fn) => { const ch = job(x, z, () => {}); ch.jobs.pop(); ch.fjobs.push(fn); };
+  const fjob = (x, z, fn) => { const ch = job(x, z, () => {}); ch.jobs.pop(); ch.fjobs.push(fn); ch.ft.push(ch.jt.pop()); };
   let CUR = null;
-  const B = (name) => CUR.b[name] || (CUR.b[name] = new Batch(TEXTURED.has(name)));
+  // (debug switchboard, js/debug.js: ?off=details / markings draw those into nothing)
+  const SINK = { n: 0, v() {}, tri() {}, quad() {} };
+  const B = (name) => {
+    if ((OFF.details && !CUR.furn && (name === 'det' || name === 'dglow')) || (OFF.markings && name === 'lines')) return SINK;
+    const key = CUR.tile === undefined ? name : name + '#' + CUR.tile; return CUR.b[key] || (CUR.b[key] = Batch.get(TEXTURED.has(name))); };
 
   // ---- small drawing helpers (y up; x/z on the ground) ----
   const W = (bd, lx, y, lz) => [bd.x + lx * bd.c + lz * bd.s, y, bd.z - lx * bd.s + lz * bd.c];
@@ -186,7 +235,7 @@ export function buildCity(map) {
   };
 
   // ======================= the ground, the beach and the sea (one piece each, always there) =======================
-  const base = new Batch(true), M = 900;
+  const base = Batch.get(true), M = 900;
   ground(base, [[-M, -M], [map.w + M, -M], [map.w + M, map.h + M], [-M, map.h + M]], -0.15, C(0xffffff), cell('ground'), 9);
   const coast = [[-M, coastAt(map, 0)], ...map.coast, [map.h + M, coastAt(map, map.h)]];
   for (let i = 1; i < coast.length; i++) {
@@ -332,7 +381,7 @@ export function buildCity(map) {
         }
       }
       // a red bike lane on the pavement of the streets that have one
-      if (r.bike && r.width >= 7 && len > 8) {
+      if (r.bike && r.width >= 7 && len > 8 && !OFF.markings) {
         for (let d = t0; d < t1 - 1; d += 6) {
           const e = Math.min(t1, d + 6), A = at2(d), Z = at2(e), o0 = r.width / 2 + 0.5, o1 = o0 + 1.5;
           const P = (q, o) => [q[0] - dz * o, 0.012, q[1] + dx * o];
@@ -354,13 +403,13 @@ export function buildCity(map) {
       const dx = (s.bx - s.ax) / len, dz = (s.bz - s.az) / len, o = Math.min(2.2, s.w / 2 - 1);
       const A = [s.ax - dz * o, s.az + dx * o], Z = [s.bx - dz * o, s.bz + dx * o];
       const q = strip(A, Z, 0.8), P = q.map((v) => [v[0], 0.02, v[1]]);
-      B('tex').quad(P[0], P[3], P[2], P[1], C(0xffffff), [0, 0], [1, 0], [1, len / 6], [0, len / 6], cell('bike'));
+      if (!OFF.markings) B('tex').quad(P[0], P[3], P[2], P[1], C(0xffffff), [0, 0], [1, 0], [1, len / 6], [0, len / 6], cell('bike'));
     });
   }
 
   // ======================= buildings =======================
   // towers are drawn once into their own layer that is seen from across the city (below); the rest by square
-  for (const bd of map.buildings) if (!(bd.h >= TALL) || bd.tree) (bd.stall ? fjob : job)(bd.x, bd.z, () => drawThing(bd));
+  for (const bd of map.buildings) if ((!(bd.h >= TALL) || bd.tree) && !(bd.tree && OFF.trees) && !(bd.stall && OFF.stalls)) (bd.stall ? fjob : job)(bd.x, bd.z, () => drawThing(bd));
 
   function drawThing(bd) {
     const fb = B('flat');
@@ -978,7 +1027,7 @@ export function buildCity(map) {
 
   // ======================= café tables, street furniture, the beach =======================
   const UMB = [0xd94f3d, 0x2f7a4c, 0xf6f1e6, 0x2c62b8, 0xe8a417, 0x8a2f4f];
-  for (const t of map.cafeTables || []) fjob(t.x, t.z, () => {
+  for (const t of OFF.furniture ? [] : map.cafeTables || []) fjob(t.x, t.z, () => {
     if (t.broken) return;
     const fb = B('det');
     post(fb, t.x, t.z, 0.05, 0, 0.72, C(0x444444));
@@ -989,7 +1038,7 @@ export function buildCity(map) {
       cone(fb, t.x, t.z, 1.25, 2.1, 2.55, C(UMB[t.color % 6]), C(0xffffff), 6);
     }
   });
-  for (const s of map.cafes || []) fjob(s.x, s.z, () => {
+  for (const s of OFF.furniture ? [] : map.cafes || []) fjob(s.x, s.z, () => {
     if (s.broken) return;
     const fb = B('det'), here = at(s.x, s.z, s.yaw), col = C(0x6b4a2f);
     lflat(fb, here, -0.2, 0.2, 0.45, -0.2, 0.2, col);
@@ -998,7 +1047,7 @@ export function buildCity(map) {
     lwallX(fb, here, -0.18, 0.18, 0, 0.45, -0.15, C(0x333333));
   });
 
-  for (const s of map.street || []) fjob(s.x, s.z, () => {
+  for (const s of OFF.furniture ? [] : map.street || []) fjob(s.x, s.z, () => {
     if (s.broken) return;
     const fb = B('det'), here = at(s.x, s.z, s.yaw);
     if (s.type === 'lamp') {
@@ -1130,7 +1179,7 @@ export function buildCity(map) {
 
   // ======================= the bike network (sim/places.js map.bikePaths) =======================
   // red-brown lanes with white bicycles where they run beside the carriageway, through parks and along the promenade
-  for (const bp of map.bikePaths || []) {
+  for (const bp of OFF.markings ? [] : map.bikePaths || []) {
     for (let i = 1; i < bp.pts.length; i++) {
       const a = bp.pts[i - 1], b = bp.pts[i], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
       if (len < 0.5) continue;
@@ -1148,7 +1197,7 @@ export function buildCity(map) {
   }
 
   // ======================= the key places' things (sim/places.js map.decor) =======================
-  for (const d of map.decor || []) {
+  for (const d of OFF.parks ? [] : map.decor || []) {
     if (d.t === 'ground') continue;
     const px = d.x ?? d.a[0], pz = d.z ?? d.a[1];
     job(px, pz, () => drawDecor(d));
@@ -1290,7 +1339,7 @@ export function buildCity(map) {
     plates.push([r, 0]);
     if (len > 220) plates.push([r, r.pts.length - 2]);
   }
-  for (const [r, i] of plates) {
+  for (const [r, i] of OFF.signs ? [] : plates) {
     const a = r.pts[i], b = r.pts[i + 1];
     const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
     if (len < 12) continue;
@@ -1313,70 +1362,100 @@ export function buildCity(map) {
   }
 
   // ======================= building and dropping chunks =======================
-  // building one square, a few dozen things at a time, so it can be spread over several frames
+  // building one square a few things at a time, so it is spread over many frames (cull below gives it a few ms each)
+  // one mesh per kind of look and piece of the square; kind: 0 always, 1 detail (balconies, roof clutter), 2 furniture
+  function meshOf(ch, key, batch, furn) {
+    const [name, tile] = key.split('#');
+    const m = batch.mesh(mats[name]);
+    m.userData.chunk = [ch.x, ch.z];
+    m.name = name;
+    const detail = name === 'det' || name === 'dglow';
+    m.userData.detail = detail; m.userData.furn = !!furn;
+    m.userData.kind = furn ? 2 : detail ? 1 : 0;
+    m.userData.tile = +tile; m.userData.tb = tileBox(ch, +tile);
+    m.castShadow = name === 'flat' || name === 'tex';
+    m.receiveShadow = true;
+    m.visible = false;
+    return m;
+  }
   function* chunkBuilder(ch) {
     const ctx = { b: {}, plates: [], req: [] };
     for (let i = 0; i < ch.jobs.length; i++) {
-      CUR = ctx;
+      const t = performance.now();
+      CUR = ctx; ctx.tile = ch.jt[i];
       ch.jobs[i]();
       CUR = null;
-      if (i % 40 === 39) yield;
+      slow('job', ch, i, t);
+      if (i % 6 === 5) yield;
     }
-    ch.meshes = [];
-    for (const [name, batch] of Object.entries(ctx.b)) {
+    const made = [];
+    for (const [key, batch] of Object.entries(ctx.b)) {
       if (!batch.n) continue;
-      const m = batch.mesh(mats[name]);
-      m.userData.chunk = [ch.x, ch.z];
-      m.name = name;
-      m.userData.detail = name === 'det' || name === 'dglow';
-      m.castShadow = name === 'flat' || name === 'tex';
-      m.receiveShadow = true;
-      m.visible = false;
-      group.add(m);
-      ch.meshes.push(m);
+      const t = performance.now();
+      made.push(meshOf(ch, key, batch, false));
+      slow('mesh ' + key + ' ' + batch.n, ch, -1, t);
+      yield;
     }
-    ch.plates = ctx.plates; ch.req = ctx.req; ch.signs = null;
-    furnish(ch);
+    const fctx = { b: {}, plates: [], req: [], furn: true };
+    for (let i = 0; i < ch.fjobs.length; i++) {
+      CUR = fctx; fctx.tile = ch.ft[i];
+      ch.fjobs[i]();
+      CUR = null;
+      if (i % 12 === 11) yield;
+    }
+    for (const [key, batch] of Object.entries(fctx.b)) {
+      if (!batch.n) continue;
+      made.push(meshOf(ch, key, batch, true));
+      yield;
+    }
+    for (const m of made) group.add(m);
+    ch.meshes = made;
+    ch.plates = ctx.plates; ch.req = ctx.req; ch.signs = null; ch.furnDirty = null;
     ch.gen = null;
   }
-  // the furniture layer of one square (fjob); redrawn on its own after something broke or was mended
-  function furnish(ch) {
-    const ctx = { b: {}, plates: [], req: [] };
-    CUR = ctx;
-    for (const fn of ch.fjobs) fn();
-    CUR = null;
-    for (const [name, batch] of Object.entries(ctx.b)) {
+  // the furniture layer of one piece of a square (fjob); redrawn on its own after something broke or was mended
+  function furnish(ch, tile) {
+    const ctx = { b: {}, plates: [], req: [], furn: true };
+    for (let i = 0; i < ch.fjobs.length; i++) {
+      if (ch.ft[i] !== tile) continue;
+      CUR = ctx; ctx.tile = tile;
+      ch.fjobs[i]();
+      CUR = null;
+    }
+    for (const [key, batch] of Object.entries(ctx.b)) {
       if (!batch.n) continue;
-      const m = batch.mesh(mats[name]);
-      m.userData.chunk = [ch.x, ch.z]; m.userData.furn = true;
-      m.name = name;
-      m.userData.detail = name === 'det' || name === 'dglow';
-      m.castShadow = name === 'flat' || name === 'tex';
-      m.receiveShadow = true;
-      m.visible = false;
+      const m = meshOf(ch, key, batch, true);
       group.add(m);
       ch.meshes.push(m);
     }
-    ch.furnDirty = false;
   }
-  group.userData.refurnish = (x, z) => { const ch = chunks.get(Math.floor(x / CHUNK) + ',' + Math.floor(z / CHUNK)); if (ch && ch.meshes) ch.furnDirty = true; };
+  group.userData.refurnish = (x, z) => {
+    const ch = chunks.get(Math.floor(x / CHUNK) + ',' + Math.floor(z / CHUNK));
+    if (ch && ch.meshes) (ch.furnDirty || (ch.furnDirty = new Set())).add(tileOf(ch, x, z));
+  };
+  // (the slowest single pieces of work, for the benchmark)
+  const slow = (what, ch, i, t) => { const ms = performance.now() - t; if (ms > 6 && perf.slow.length < 30) perf.slow.push([what, ch.cx, ch.cz, i, Math.round(ms), i >= 0 ? String(ch.jobs[i]).slice(0, 90) : '']); };
+  const perf = { slow: [], sync: 0, syncMs: 0, built: 0, buildMs: 0, worstChunk: 0, signsWorst: 0, stepWorst: 0, furnWorst: 0 };   // (for the benchmark: .work/perf)
   function buildChunk(ch) {
+    const t = performance.now();
     if (!ch.gen) ch.gen = chunkBuilder(ch);
-    while (!ch.gen.next().done && ch.gen);
+    while (ch.gen && !ch.gen.next().done);
     ch.gen = null;
+    perf.sync++; perf.syncMs += performance.now() - t;
   }
   function dropChunk(ch) {
     for (const m of ch.meshes) { group.remove(m); m.geometry.dispose(); }
     for (const [en, he] of ch.plates) signs.give(en, he);
     if (ch.signs) freeSigns(ch.signs);
-    ch.meshes = null; ch.plates = []; ch.req = null; ch.signs = null;
+    if (ch.signWork) freeSigns({ meshes: [], taken: ch.signWork.taken });
+    ch.meshes = null; ch.plates = []; ch.req = null; ch.signs = null; ch.signWork = null; ch.furnDirty = null;
   }
 
   // the towers: always there, in a thinner haze, so Azrieli and Shalom stand on the skyline from far away
   {
     const ctx = { b: {}, plates: [], req: [] };
     for (const bd of map.buildings) if (bd.h >= TALL && !bd.tree) { CUR = ctx; drawThing(bd); CUR = null; }
-    makeSigns(ctx.req);   // the towers' signs stay for good (few)
+    for (const _ of makeSigns(ctx.req)) { /* the towers' signs stay for good (few) */ }
     for (const cr of map.cranes || []) { CUR = ctx; drawCrane(cr); CUR = null; }
     const far = { tex: farFog(atlasMaterial(atlasTex)), flat: farFog(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })) };
     far.det = far.flat; far.glow = far.dglow = farFog(new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }));
@@ -1407,45 +1486,81 @@ export function buildCity(map) {
     lbox(fb, here, -0.5, 0.5, h + 2.6, h + 2.75, j - 1, j, C(0xff2a2a));                       // a red light at the tip
   }
 
-  // called every frame: show the squares near you, build missing ones bit by bit, drop far ones
-  let building = null;
+  // called every frame: show the pieces near you (inside the haze), their small things only when near; build the
+  // squares you are heading for a few milliseconds a frame; drop far ones. The quality level sets the distances
+  // (group.userData.view, from render/gfx.js); without it the old ones are used.
+  let building = null, lx = null, lz = 0, hx = 0, hz = 0, lastT = 0;
+  const gapTo = (b, x, z) => Math.hypot(Math.max(b[0] - x, 0, x - b[2]), Math.max(b[1] - z, 0, z - b[3]));
+  const chunkGap = (ch, x, z) => Math.hypot(Math.max(0, Math.abs(ch.x - x) - CHUNK / 2), Math.max(0, Math.abs(ch.z - z) - CHUNK / 2));
+  group.userData.buildMs = 0;
   group.userData.cull = (x, z, range) => {
-    const t0 = performance.now(), near = range + CHUNK / 2;
+    const t0 = performance.now(), V = group.userData.view;
+    const R = V ? V.range : range + CHUNK / 2, RD = V ? V.detail : DETAIL, RF = V ? V.furniture : R, RS = V ? V.signs : DETAIL + 40;
+    const lim = [R, RD, RF, RS];
+    // which way you are going (smoothed), so the squares ahead of you are built first
+    if (lx !== null && Math.abs(x - lx) < 50 && Math.abs(z - lz) < 50) { hx += (x - lx - hx) * 0.1; hz += (z - lz - hz) * 0.1; } else { hx = hz = 0; }
+    lx = x; lz = z;
+    const sp = Math.hypot(hx, hz), ahead = Math.min(220, sp * 240), ax = sp > 1e-3 ? x + hx / sp * ahead : x, az = sp > 1e-3 ? z + hz / sp * ahead : z;
     let signsMade = false;   // at most one chunk's signs painted per frame
-    let next = null, nextD = Infinity;
-    for (const ch of chunks.values()) {
-      const dx = Math.abs(ch.x - x), dz = Math.abs(ch.z - z);
-      const visible = dx < near && dz < near;
-      if (!ch.meshes && visible) {
-        // you could see the hole: build it now (only at the start, or after a jump across the map)
-        buildChunk(ch);
-        if (building === ch) building = null;
+    let next = null, nextD = Infinity, urgent = false;
+    for (let c = 0; c < chunkList.length; c++) {
+      const ch = chunkList[c];
+      const gap = chunkGap(ch, x, z);
+      if (!ch.meshes && gap < R) {
+        // a hole you could see: build it now (at the start, or after a jump across the map); one at the edge of the
+        // haze is only hurried along (the haze hides it for a moment)
+        if (gap < R - 60) { buildChunk(ch); if (building === ch) building = null; }
+        else { urgent = true; const d = chunkGap(ch, ax, az) - 1000; if (d < nextD) { nextD = d; next = ch; } }
       }
       if (ch.meshes && ch.furnDirty && !ch.gen) {
-        for (const m of ch.meshes) if (m.userData.furn) { group.remove(m); m.geometry.dispose(); }
-        ch.meshes = ch.meshes.filter((m) => !m.userData.furn);
-        furnish(ch);
+        const tf = performance.now();
+        for (const t of ch.furnDirty) {
+          for (const m of ch.meshes) if (m.userData.furn && m.userData.tile === t) { group.remove(m); m.geometry.dispose(); }
+          ch.meshes = ch.meshes.filter((m) => !(m.userData.furn && m.userData.tile === t));
+          furnish(ch, t);
+        }
+        ch.furnDirty = null;
+        perf.furnWorst = Math.max(perf.furnWorst, performance.now() - tf);
       }
       if (ch.meshes) {
-        const detail = visible && Math.hypot(Math.max(0, dx - CHUNK / 2), Math.max(0, dz - CHUNK / 2)) < DETAIL;
-        for (const m of ch.meshes) m.visible = m.userData.detail ? detail : visible;
+        const ms = ch.meshes;
+        if (gap > R) { for (let i = 0; i < ms.length; i++) ms[i].visible = false; }
+        else for (let i = 0; i < ms.length; i++) { const m = ms[i]; m.visible = gapTo(m.userData.tb, x, z) < lim[m.userData.kind]; }
         // shop names and house numbers: painted while you are near, given back when you are well away
-        const gap = Math.hypot(Math.max(0, dx - CHUNK / 2), Math.max(0, dz - CHUNK / 2));
-        if (detail && !ch.signs && ch.req && ch.req.length && !signsMade) { ch.signs = makeSigns(ch.req); signsMade = true; }
-        else if (ch.signs && gap > DETAIL + 90) { freeSigns(ch.signs); ch.signs = null; }
-        if (ch.signs) for (const m of ch.signs.meshes) m.visible = visible;
-        if (dx > near + CHUNK * 2 || dz > near + CHUNK * 2) dropChunk(ch);
-      } else if (dx < near + CHUNK && dz < near + CHUNK && Math.max(dx, dz) < nextD) { nextD = Math.max(dx, dz); next = ch; }
+        if (gap < RS && !ch.signs && ch.req && ch.req.length && !signsMade) {
+          const ts = performance.now();
+          if (!ch.signWork) { const taken = []; ch.signWork = { taken, gen: makeSigns(ch.req, ch, taken) }; }
+          const r = ch.signWork.gen.next();
+          if (r.done) { ch.signs = r.value; ch.signWork = null; }
+          signsMade = true; perf.signsWorst = Math.max(perf.signsWorst, performance.now() - ts);
+        } else if (ch.signs && gap > RS + 90) { freeSigns(ch.signs); ch.signs = null; }
+        else if (ch.signWork && gap > RS + 90) { freeSigns({ meshes: [], taken: ch.signWork.taken }); ch.signWork = null; }
+        if (ch.signs) for (const m of ch.signs.meshes) m.visible = gapTo(m.userData.tb, x, z) < RS;
+        if (gap > R + CHUNK * 2) dropChunk(ch);
+      } else if (!urgent && gap < R + CHUNK) { const d = chunkGap(ch, ax, az); if (d < nextD) { nextD = d; next = ch; } }
     }
     // the squares just beyond the haze are built ahead of time, a few milliseconds per frame
-    if (!building && next) { building = next; next.gen = chunkBuilder(next); }
-    while (building && performance.now() - t0 < 5) {
-      if (building.gen.next().done || !building.gen) building = null;
+    if (next && (!building || urgent) && next !== building) { if (!next.gen) next.gen = chunkBuilder(next); if (!building || urgent) building = next; }
+    // a slow frame can spare a little more (it is long anyway): up to 15% of it, never under BUILD_MS
+    const frame = lastT ? Math.min(100, t0 - lastT) : 16;
+    lastT = t0;
+    const budget = Math.min(8, Math.max(BUILD_MS, frame * 0.15)) * (urgent ? 2 : 1);
+    if (building) {
+      const b = building, tb = performance.now();
+      while (building && performance.now() - t0 < budget) {
+        const ts = performance.now();
+        if (!building.gen || building.gen.next().done) building = null;
+        perf.stepWorst = Math.max(perf.stepWorst, performance.now() - ts);
+      }
+      b.buildMs = (b.buildMs || 0) + performance.now() - tb;
+      if (b.meshes) { perf.built++; perf.buildMs += b.buildMs; perf.worstChunk = Math.max(perf.worstChunk, b.buildMs); b.buildMs = 0; }
     }
     sea.update(x, z);
+    group.userData.buildMs = performance.now() - t0;
   };
   group.userData.buildAll = () => { for (const ch of chunks.values()) if (!ch.meshes) buildChunk(ch); };
-  group.userData.stats = () => ({ chunks: chunks.size, built: [...chunks.values()].filter((c) => c.meshes).length, signSlots: shopSigns.used() + '/' + shopSigns.size, plateSlots: housePlates.used() + "/" + housePlates.size });
+  group.userData.stats = () => ({ chunks: chunks.size, built: [...chunks.values()].filter((c) => c.meshes).length, signSlots: shopSigns.used() + '/' + shopSigns.size, plateSlots: housePlates.used() + "/" + housePlates.size,
+    meshes: group.children.length, syncBuilds: perf.sync, syncMs: Math.round(perf.syncMs), bgBuilt: perf.built, bgAvgMs: Math.round(perf.buildMs / Math.max(1, perf.built)), bgWorstMs: Math.round(perf.worstChunk), signsWorst: Math.round(perf.signsWorst), stepWorst: Math.round(perf.stepWorst), furnWorst: Math.round(perf.furnWorst), slow: perf.slow });
   return group;
 }
 

@@ -16,11 +16,18 @@ import { stepCast } from './cast.js';
 import { stepLife } from './life.js';
 import { stepFire } from './fire.js';
 import { stepIsrael } from './israel.js';
+import { stepActivities } from './activities.js';
+import { stepHeist } from './heist.js';
+import { stepGear } from './economy.js';
+import { stepActions } from './actions.js';
+import { capCrewHeat } from './crews.js';
 
 export const MAX_DT = 0.05;
-export const WALK_SPEED = 4, RUN_SPEED = 8;
+export const WALK_SPEED = 4, RUN_SPEED = 8, SPRINT_SPEED = 10.5;   // (Shift sprints)
 export const RESPAWN_DELAY = 3;
 
+// in the real game (not in the small test worlds) you always have a pistol on you: robbing works from minute one
+function starterGun(world) { const p = world.player; if (world.autoSpawn && !(p.weapons.pistol > 0)) { p.weapons.pistol = 36; if (p.weapon === 'fist') p.weapon = 'pistol'; } }
 const freshWeapons = () => ({ fist: true, bat: false, pistol: 0, shotgun: 0, smg: 0, minigun: 0, flame: 0, rocket: 0, grenades: 0 });
 
 export function createWorld(map, seed = 1, opts = {}) {
@@ -51,6 +58,7 @@ export function createWorld(map, seed = 1, opts = {}) {
     });
     for (let i = 0; i < 60; i++) stepSpawn(world, 0, true);
   }
+  starterGun(world);
   return world;
 }
 
@@ -74,6 +82,7 @@ function stepPlayerOnFoot(world, input, dt) {
   p.moving = mag > 0.1;
   if (!p.moving) {
     if (p.aiming) p.yaw = turnTowards(p.yaw, world.camYaw, 14 * dt);
+    else if (Number.isFinite(p.faceYaw)) p.yaw = turnTowards(p.yaw, p.faceYaw, 14 * dt);   // fighting a locked target (combat.js)
     // standing still: still make sure nothing left us inside a wall or in the sea
     const res = resolveCircle(world.map, p.x, p.z, 0.4);
     p.x = res.x; p.z = res.z;
@@ -83,10 +92,10 @@ function stepPlayerOnFoot(world, input, dt) {
   let dx = f * Math.sin(cy) - r * Math.cos(cy), dz = f * Math.cos(cy) + r * Math.sin(cy);
   const len = Math.hypot(dx, dz) || 1;
   dx /= len; dz /= len;
-  const speed = (input.run && !p.aiming ? RUN_SPEED : WALK_SPEED) * mag;   // aiming: you walk and strafe
+  const speed = (input.run && !p.aiming ? (input.sprint ? SPRINT_SPEED : RUN_SPEED) : WALK_SPEED) * mag;   // aiming: you walk and strafe
   const res = resolveCircle(world.map, p.x + dx * speed * dt, p.z + dz * speed * dt, 0.4);
   p.x = res.x; p.z = res.z;
-  p.yaw = turnTowards(p.yaw, p.aiming ? cy : Math.atan2(dx, dz), 12 * dt);
+  p.yaw = turnTowards(p.yaw, p.aiming ? cy : Number.isFinite(p.faceYaw) ? p.faceYaw : Math.atan2(dx, dz), 12 * dt);   // (faceYaw: run and gun at the lock)
   p.walkPhase += speed * dt * 1.8;
 }
 
@@ -105,13 +114,16 @@ export function respawn(world) {
   const h = nearestHospital(world.map, p.x, p.z);
   const r = resolveCircle(world.map, h.x, h.z, 0.4);
   Object.assign(p, { x: r.x, z: r.z, hp: 100, dead: false, inVehicle: null, weapons: freshWeapons(), weapon: 'fist', cooldown: 0, downT: 0 });
+  starterGun(world);
   world.heat = 0; world.chaos = 0; world.bustT = 0; world.busted = false;
   world.money = Math.floor(world.money / 2);
   world.lastCrimeT = -1000;
   emit(world, 'respawn', p.x, p.z);
 }
 
+const NO_OFF = Object.freeze({});
 export function step(world, input, dt) {
+  const off = world.off || NO_OFF;   // the debug switchboard (js/debug.js): normally empty
   dt = clamp(Number.isFinite(dt) ? dt : 0, 0, MAX_DT);
   world.t += dt;
   world.events.length = 0;
@@ -125,23 +137,28 @@ export function step(world, input, dt) {
     p.cooldown = Math.max(0, p.cooldown - dt);
     if (input.use) tryEnterExit(world);
     if (input.nextWeapon) nextWeapon(p);
-    stepAim(world, input, dt);   // aim mode, reload, recoil, weapon keys (combat.js)
-    if (input.attack) attack(world);
-    if (input.throwGrenade) throwGrenade(world);
-    if (!p.inVehicle) stepPlayerOnFoot(world, input, dt);
+    const boxing = !!world.box;   // a fist fight at the fight club: click and Space are punches and blocks there (sim/boxing.js)
+    if (!boxing) stepAim(world, input, dt);   // aim mode, reload, recoil, weapon keys (combat.js)
+    if (input.attack && !boxing) attack(world);
+    if (input.throwGrenade && !boxing) throwGrenade(world);
+    if (!p.inVehicle) stepPlayerOnFoot(world, boxing ? { ...input, jump: false, run: false } : input, dt);
   }
   stepVehicles(world, input, dt);
+  stepActivities(world, dt);   // speed cameras, stunt jumps (activities.js)
   stepProjectiles(world, dt);
-  stepHeat(world, dt);
-  stepHeli(world, dt);
-  stepProps(world);
-  stepDebris(world, dt);   // street furniture flying about (debris.js)
+  capCrewHeat(world);   // a fight with a rival crew stays between you and them (crews.js)
+  if (!off.simpolice) { stepHeat(world, dt); stepHeli(world, dt); }
+  if (!off.simprops) { stepProps(world); stepDebris(world, dt); }   // (debris.js: street furniture flying about)
   stepCats(world, dt);
-  if (world.autoSpawn) stepMissions(world, dt);
-  stepPeds(world, dt);
-  stepLife(world, dt);
+  if (world.autoSpawn && !off.simcrews) stepMissions(world, dt);
+  if (!off.simpeds) { stepPeds(world, dt); stepLife(world, dt); }
   stepIsrael(world, input, dt);
-  stepFire(world, dt);
+  stepGear(world, dt);    // upgrades on your car, body armour, the character's perk (economy.js)
+  if (!off.simcrews) {
+    stepHeist(world, dt);   // hold-ups, the alarm, hot cash, the fancy-car list (heist.js)
+    stepActions(world, input, dt);   // rival crews, action missions, races, the fight club (actions.js)
+  }
+  if (!off.simprops) stepFire(world, dt);
   stepPickups(world);
   if (world.autoSpawn) { stepSpawn(world, dt); stepCast(world, dt); }
 

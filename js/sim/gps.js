@@ -128,6 +128,7 @@ export function stepGps(world, dt) {
   let tx, tz;
   if (m && Number.isFinite(m.x) && Number.isFinite(m.z)) { tx = m.x; tz = m.z; }
   else if (world.waypoint) { tx = world.waypoint.x; tz = world.waypoint.z; }
+  else if (world.guide && Number.isFinite(world.guide.x)) { tx = world.guide.x; tz = world.guide.z; }   // the current goal's place
   if (tx === undefined || p.dead) { world.gps = null; return; }
   if (world.waypoint && (!m || !Number.isFinite(m.x)) && Math.hypot(tx - p.x, tz - p.z) < ARRIVED) {
     world.waypoint = null; world.gps = null;

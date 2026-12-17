@@ -7,6 +7,8 @@ import { posePerson, DOG_COLORS } from './models.js';
 import { GEO, buildRig, faceTexture, tattooTexture } from './bodyparts.js';
 import { dice } from '../sim/ped.js';
 import { makeLook } from '../sim/folk.js';
+import { OFF } from '../debug.js';
+import { bake } from './bake.js';
 
 const TOWELS = [0xe53935, 0x1e88e5, 0xfdd835, 0x43a047, 0xff7eb6, 0xffffff];
 const CAFE = [[0xf2f2f2, 0x8a6a48], [0x2a2a2a, 0xb07a4f], [0x6f8fa8, 0xd9d4c8], [0x9b4a2a, 0x3a3a3a]];
@@ -19,8 +21,32 @@ const DETAIL = new Set(['face', 'hand', 'sunglasses', 'roundglasses', 'stache', 
   'paper', 'camera', 'iKnife', 'kippah', 'socks', 'belt', 'straps', 'cup', 'flare', 'parrot', 'band', 'sleeveShort', 'tatF', 'pistol']);
 const CORE = new Set(['pelvis', 'torsoM', 'torsoF', 'torsoH', 'bigTee', 'thigh', 'shin', 'uarm', 'farmPlain', 'tatF', 'head', 'skirt', 'longskirt', 'dress', 'stroller', 'bigpack', 'hairLong', 'hairShort', 'hairCurly', 'headscarf', 'sunhat', 'shorts']);
 // (phones on low / retro pixels get less detail: closer limits, and people further off are left out)
-const LOD = { pixel: [22, 55, 120], low: [28, 65, 130], medium: [48, 105, 170], high: [60, 120, 170] };
-let NEAR = 48, FAR = 105, SEE = 170;
+// [all details, body and clothes, seen at all, dogs, café tables and other things]
+const LOD = { pixel: [22, 55, 120, 60, 60], low: [28, 65, 130, 70, 70], medium: [48, 105, 170, 90, 100], high: [60, 120, 170, 90, 120] };
+let NEAR = 48, FAR = 105, SEE = 170, DOGS = 90, THINGS = 120;
+
+// The people riding scooters and mopeds (models.js makeVehicle) are full person rigs of ~150 parts, most of them hidden
+// (weapons, other hair and hats). They never move on the bike, so the hidden parts are dropped and the rest is
+// frozen in place: a street full of couriers no longer costs thousands of matrix updates a frame.
+// (If something starts posing riders' joints, call part.updateMatrix() after changing them.)
+export function freezeRiders(g) {
+  const u = g.userData;
+  for (const r of [u.rider, u.rider2]) {
+    if (!r) continue;
+    const drop = [];
+    r.traverse((o) => { if (o !== r && o.visible === false) drop.push(o); });
+    for (const o of drop) if (o.parent) o.parent.remove(o);
+    r.traverse((o) => { if (o !== r) { o.updateMatrix(); o.matrixAutoUpdate = false; } });
+    // and its plain-coloured parts become one mesh (the face keeps its picture): ~20 draw calls become 2 (render/bake.js)
+    const parts = [];
+    r.traverse((o) => { if (o.isMesh && o.userData.tag !== 'face') parts.push(o); });
+    bake(r, parts);
+    // the joints left with nothing on them go too (fewer objects to walk through every frame)
+    const prune = (o) => { for (let i = o.children.length - 1; i >= 0; i--) { const c = o.children[i]; prune(c); if (!c.isMesh && !c.children.length) o.remove(c); } };
+    prune(r);
+  }
+  return g;
+}
 
 export function createCrowd(scene, sharp, puff = null, level = () => 'medium') {
   // ---- one instanced mesh per shape ----
@@ -59,6 +85,7 @@ export function createCrowd(scene, sharp, puff = null, level = () => 'medium') {
     m.setColorAt(0, C.setHex(0xffffff));
     m.instanceColor.setUsage(THREE.DynamicDrawUsage);
     m.frustumCulled = false;
+    m.matrixAutoUpdate = false;   // (the instances carry their own places; the mesh itself never moves)
     m.castShadow = sharp && key !== 'face';
     m.receiveShadow = sharp;
     m.count = 0; m.n = 0; m.cap = n;
@@ -108,7 +135,7 @@ export function createCrowd(scene, sharp, puff = null, level = () => 'medium') {
   // ---- how each person looks: worked out once from their look (sim/folk.js), kept ----
   const looks = new Map();
   function lookFor(e) {
-    const key = (e.bag ? 1 : 0) + (e.food ? 2 : 0) + (e.phone ? 4 : 0) + '|' + (e.act || '') + '|' + (e.arm || '') + '|' + (e.cop ? 1 : 0);
+    const key = (e.bag ? 1 : 0) + (e.food ? 2 : 0) + (e.phone ? 4 : 0) + '|' + (e.act || '') + '|' + (e.arm || '') + '|' + (e.cop ? 1 : 0) + (e.gun ? 1 : 0);
     let V = looks.get(e.id);
     if (V && V.key === key) return V;
     const L = e.look || makeLook(e.id, e.cop ? 'cop' : e.tough ? 'tough' : 'local');
@@ -169,7 +196,7 @@ export function createCrowd(scene, sharp, puff = null, level = () => 'medium') {
     if (act === 'busk') show.delete('guitarBack');
     if (e.arm === 'bat') show.add('iBat');
     if (e.arm === 'knife') show.add('iKnife');
-    if (e.cop) show.add('pistol');
+    if (e.cop || e.gun) show.add('pistol');   // (armed toughs and rival crews carry one too)
     if (show.has('phoneR') || show.has('pita') || show.has('beer')) { show.delete('coffee'); show.delete('icecoffee'); show.delete('tote'); show.delete('shopbag'); }
     if (show.has('phone') && (show.has('handbag') || show.has('paper') || show.has('shopbag2'))) show.delete('phone');
     // colours
@@ -202,8 +229,32 @@ export function createCrowd(scene, sharp, puff = null, level = () => 'medium') {
 
   // ---- a person ----
   const u = tpl.userData, head = u.head;
+  let frame = 0;
+  // last frame's body parts again (far people: see person)
+  function replay(V) {
+    const ents = V.ents, rgb = V.rgb, memo = V.memo, lod = V.memoLod;
+    let m = 0;
+    for (let k = 0; k < ents.length; k++) {
+      const en = ents[k];
+      if (en.lod > lod) continue;
+      const mesh = en.mesh, i = mesh.n;
+      if (i < mesh.cap) {
+        const A = mesh.instanceMatrix.array, o = i * 16, q = m * 16;
+        for (let j = 0; j < 16; j++) A[o + j] = memo[q + j];
+        const C = mesh.instanceColor.array, j3 = i * 3;
+        C[j3] = rgb[k * 3]; C[j3 + 1] = rgb[k * 3 + 1]; C[j3 + 2] = rgb[k * 3 + 2];
+        mesh.n = i + 1;
+      }
+      m++;
+    }
+    V.memoF = -9;   // (posed for real next frame)
+  }
   function person(e, now, dist) {
     const V = lookFor(e);
+    // people further off (beyond the near ones with all their small details): posed every other frame, the frame in
+    // between draws last frame's pose again (a walker moves ~2 cm in a frame: nobody sees that 30 m+ away, and it
+    // halves the cost of the people down the street)
+    if (dist > NEAR && V.memoF === frame - 1 && ((e.id + frame) & 1) && V.memoLod === (dist > FAR ? 0 : 1)) { replay(V); return; }
     tpl.position.set(e.x, 0, e.z);
     tpl.rotation.set(0, e.yaw, 0);
     tpl.scale.set(V.wide, V.tall, V.wide);
@@ -216,12 +267,16 @@ export function createCrowd(scene, sharp, puff = null, level = () => 'medium') {
     tpl.updateMatrixWorld(true);
     const lod = dist > FAR ? 0 : dist > NEAR ? 1 : 2;
     const ents = V.ents, rgb = V.rgb, me = M.elements;
+    const memo = lod < 2 ? (V.memo || (V.memo = new Float32Array(ents.length * 16))) : null;
+    let m = 0;
     for (let k = 0; k < ents.length; k++) {
       const en = ents[k];
       if (en.lod > lod) continue;
       M.multiplyMatrices(en.joint.matrixWorld, en.local);
       putRGB(en.mesh, me, rgb[k * 3], rgb[k * 3 + 1], rgb[k * 3 + 2]);
+      if (memo) { memo.set(me, m * 16); m++; }
     }
+    V.memoF = memo ? frame : -9; V.memoLod = lod;
     if (e.role && EXTRA_ROLES.has(e.role) && dist < 110) extraBoxes(e, now);
     if (e.dizzyT > 0 && dist < 60) {
       // little stars going round the head
@@ -299,6 +354,7 @@ export function createCrowd(scene, sharp, puff = null, level = () => 'medium') {
       case 'busk': L.rotation.x = -0.7; eL.rotation.x = -1.4; L.rotation.z = 0.2; R.rotation.x = -0.45; eR.rotation.x = -1.0 + Math.sin(now * 10) * 0.18; head.rotation.z = Math.sin(now * 2 + id) * 0.12; tpl.position.y += Math.abs(Math.sin(now * 3)) * 0.02; break;
       case 'listen': head.rotation.x = Math.max(0, Math.sin(now * 3 + id)) * 0.15; L.rotation.z = -0.05; tpl.rotation.y += Math.sin(now * 1.5 + id) * 0.05; break;
       case 'film': case 'selfie': R.rotation.x = act === 'selfie' ? -2.3 : -1.5; R.rotation.z = act === 'selfie' ? 0.45 : 0; eR.rotation.x = act === 'selfie' ? -0.2 : -0.5; head.rotation.z = act === 'selfie' ? 0.15 : 0; if (act === 'selfie') head.rotation.y = 0.35; break;
+      case 'handsup': L.rotation.x = R.rotation.x = -2.9; L.rotation.z = -0.25; R.rotation.z = 0.25; eL.rotation.x = eR.rotation.x = -0.25 + Math.sin(now * 9 + id) * 0.08; head.rotation.x = -0.1; break;   // a hold-up (sim/heist.js)
       case 'pose': L.rotation.x = -0.4; L.rotation.z = -0.9; eL.rotation.x = -1.6; head.rotation.z = -0.15; break;
       case 'check': R.rotation.x = -0.8; eR.rotation.x = -1.3; head.rotation.x = 0.45; L.rotation.z = -0.5; eL.rotation.x = -1.6; break;
       case 'dance': {
@@ -504,9 +560,10 @@ export function createCrowd(scene, sharp, puff = null, level = () => 'medium') {
 
   let tidyT = 0, people = 0;
   function update(world, now, px, pz, camYaw) {
+    frame++;
     for (const k in meshes) meshes[k].n = 0;
     people = 0;
-    [NEAR, FAR, SEE] = LOD[level()] || LOD.medium;
+    [NEAR, FAR, SEE, DOGS, THINGS] = LOD[level()] || LOD.medium;
     const fx = Math.sin(camYaw), fz = Math.cos(camYaw);
     // skip what is well behind the camera, and what is far away
     const visible = (x, z, r) => {
@@ -515,13 +572,13 @@ export function createCrowd(scene, sharp, puff = null, level = () => 'medium') {
       if (dx * fx + dz * fz < -14) return -1;
       return Math.hypot(dx, dz);
     };
-    for (const e of world.peds) {
+    if (!OFF.crowd) for (const e of world.peds) {
       const d = visible(e.x, e.z, SEE);
       if (d >= 0) { person(e, now, d); people++; }
       if (d >= 0 && e.role === 'matkot' && e.rally && e.rally.a === e && e.state === 'play' && e.mate && e.mate.state === 'play') ball(e, now);
     }
-    if (world.dogs) for (const d of world.dogs) if (visible(d.x, d.z, 90) >= 0) dog(d, now);
-    if (world.decor) for (const d of world.decor) if (visible(d.x, d.z, 120) >= 0) decor(d, now);
+    if (world.dogs && !OFF.pets) for (const d of world.dogs) if (visible(d.x, d.z, DOGS) >= 0) dog(d, now);
+    if (world.decor && !OFF.extras) for (const d of world.decor) if (visible(d.x, d.z, THINGS) >= 0) decor(d, now);
     // football flares: red light and smoke
     if (puff) for (const ev of world.events) if (ev.type === 'flare' && Math.abs(ev.x - px) < 120 && Math.abs(ev.z - pz) < 120) {
       const q = world.peds.find((e) => e.id === ev.id);
@@ -532,7 +589,11 @@ export function createCrowd(scene, sharp, puff = null, level = () => 'medium') {
     for (const k in meshes) {
       const m = meshes[k];
       m.count = m.n;
-      if (m.n) { m.instanceMatrix.needsUpdate = true; m.instanceColor.needsUpdate = true; }
+      // only the part of the buffers in use is sent to the graphics chip (not all of the thousands of slots)
+      if (m.n) {
+        m.instanceMatrix.clearUpdateRanges(); m.instanceMatrix.addUpdateRange(0, m.n * 16); m.instanceMatrix.needsUpdate = true;
+        m.instanceColor.clearUpdateRanges(); m.instanceColor.addUpdateRange(0, m.n * 3); m.instanceColor.needsUpdate = true;
+      }
     }
     // forget the looks of people long gone
     if ((tidyT += 1) > 600) {

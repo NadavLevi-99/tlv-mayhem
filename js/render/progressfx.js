@@ -54,16 +54,57 @@ export function createProgressFx(scene, playerMesh) {
   home.visible = false;
   scene.add(home);
 
+  // the character you play (sim/economy.js CHARS): body colours by rig slot, which rig parts show, a few extras
+  const parts = [];
+  playerMesh.traverse((o) => { if (o.isMesh && o.userData.slot !== undefined) parts.push(o); });
+  const BASE_SHOW = ['torsoM', 'farmPlain', 'hairShort', 'shoe', 'face'];
+  const HAIRS = ['hairShort', 'hairBuzz', 'hairLong', 'hairBun', 'hairPony', 'hairCurly'];
+  const extras = {};
+  extras.chain = new THREE.Group();
+  for (let i = 0; i < 7; i++) { const a = -0.9 + i * 0.3; box(extras.chain, 0xe3b32a, 0.035, 0.035, 0.035, Math.sin(a) * 0.1, 0.47 - Math.cos(a) * 0.08 + 0.06, 0.13); }
+  box(extras.chain, 0xe3b32a, 0.05, 0.07, 0.02, 0, 0.36, 0.14);
+  u.spine.add(extras.chain);
+  extras.headphones = new THREE.Group();
+  box(extras.headphones, 0x1a1a1a, 0.34, 0.05, 0.05, 0, 0.27, 0);
+  for (const sx of [-1, 1]) box(extras.headphones, 0xff3d8a, 0.06, 0.12, 0.12, sx * 0.15, 0.13, 0);
+  u.head.add(extras.headphones);
+  for (const [k, leg, sx] of [['sL', u.legL, -1], ['sR', u.legR, 1]]) { const g = new THREE.Group(); box(g, 0xf2f2f2, 0.02, 0.42, 0.04, sx * 0.085, -0.2, 0); leg.add(g); extras[k] = g; }   // tracksuit stripes
+  for (const k of Object.keys(extras)) extras[k].visible = false;
+
+  function dress(look) {
+    const b = look && look.body;
+    if (!b) return;
+    const show = new Set(BASE_SHOW);
+    if ((b.show || []).some((t) => HAIRS.includes(t))) show.delete('hairShort');
+    for (const t of b.hide || []) show.delete(t);
+    for (const t of b.show || []) show.add(t === 'carrier' ? 'babycarrier' : t);
+    if (look.hat !== 'none') show.delete('capBack');
+    if (look.glasses) { show.delete('sunglasses'); show.delete('roundglasses'); }
+    const shorts = show.has('shorts');
+    const col = { top: look.shirt, sleeve: b.sleeve ?? look.shirt, cuff: b.sleeve ?? look.shirt, pants: b.pants, thigh: shorts ? b.skin : b.pants, shin: shorts ? b.skin : b.pants,
+      skin: b.skin, farm: b.skin, hair: b.hair, shoe: b.shoe, hat: b.hat ?? 0x222222, apron: b.apron ?? 0x3a2a1e, scarf1: (b.scarf || [0xffffff])[0], scarf2: (b.scarf || [0, 0xffffff])[1],
+      trolley: b.trolley ?? 0x2e6fb8, baby: b.baby ?? 0x3a4a5a };
+    for (const m of parts) {
+      const { tag, slot } = m.userData;
+      if (tag) m.visible = show.has(tag) && !(tag === 'babycarrier' && slot !== 'baby');   // the carrier is empty
+      if (typeof slot === 'string' && col[slot] !== undefined && tag !== 'face') m.material = mat(col[slot]);
+    }
+    const ex = new Set(b.extras || []);
+    extras.chain.visible = ex.has('chain'); extras.headphones.visible = ex.has('headphones') && look.hat === 'none';
+    extras.sL.visible = extras.sR.visible = ex.has('stripes');
+  }
+
   let lookKey = '';
   function update(world) {
     const look = world.player.look;
-    const key = look ? `${look.shirt}|${look.hat}|${look.glasses}` : '';
+    const key = look ? `${look.shirt}|${look.hat}|${look.glasses}|${look.char || ''}` : '';
     if (key !== lookKey) {
       lookKey = key;
       const shirt = mat(look ? look.shirt : 0xffffff);
       u.torso.material = shirt; u.armL.material = shirt; u.armR.material = shirt;
       for (const [k, h] of Object.entries(hats)) h.visible = !!look && look.hat === k;
       glasses.visible = !!(look && look.glasses);
+      dress(look);
     }
     const h = world.safeHouse;
     home.visible = !!h;

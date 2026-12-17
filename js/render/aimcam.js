@@ -19,10 +19,10 @@ export function createAimCam() {
     const v = p.inVehicle;
     const px = p.x, py = v ? (v.y || 0) + 1.9 : (p.y || 0) + 1.62, pz = p.z;
     if (k > 0) {
-      let back = v ? 5.5 : 2.7;
+      let back = v ? 5.5 : 3.2;   // (far enough that you do not hide half the view)
       // a wall right behind you: come in closer
       for (let s = 0.5; s <= back; s += 0.25) if (buildingAt(world.map, px - dx * s + rx * 0.6, pz - dz * s + rz * 0.6, 0.2)) { back = Math.max(0.4, s - 0.35); break; }
-      const side = v ? 0.9 : 0.78;
+      const side = v ? 0.9 : 0.85;
       pos0.copy(camera.position); q0.copy(camera.quaternion);
       const cx = px - dx * back + rx * side, cy = Math.max(0.3, py - dy * back + 0.12), cz = pz - dz * back + rz * side;
       camera.position.set(cx, cy, cz);

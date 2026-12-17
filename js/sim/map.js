@@ -139,13 +139,16 @@ function segDist2(x, z, s) {
   return ex * ex + ez * ez;
 }
 
+const NONE = [];   // (one shared empty list: asked many times a frame, so no new array each time)
 function buildingsNear(map, x, z) {
-  return map.bGrid.get(key(Math.floor(x / CELL), Math.floor(z / CELL))) || [];
+  return map.bGrid.get(key(Math.floor(x / CELL), Math.floor(z / CELL))) || NONE;
 }
 
 // the building whose footprint (grown by r) contains the point, or null
 export function buildingAt(map, x, z, r = 0) {
-  for (const b of buildingsNear(map, x, z)) {
+  const list = buildingsNear(map, x, z);
+  for (let i = 0; i < list.length; i++) {
+    const b = list[i];
     const dx = x - b.x, dz = z - b.z;
     if (Math.abs(dx) > b.rad + r || Math.abs(dz) > b.rad + r) continue;
     const lx = dx * b.c - dz * b.s, lz = dx * b.s + dz * b.c;

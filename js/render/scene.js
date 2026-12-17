@@ -2,20 +2,28 @@
 import * as THREE from 'three';
 import { buildCity } from './city.js';
 import { createGfx } from './gfx.js';
-import { makePerson, posePerson, makeVehicle, charVehicle, makePickup, makeGas, makeHeli, makeCat, mat, BOX } from './models.js';
+import { makePerson, posePerson, makeVehicle, charVehicle, makePickup, makeGas, makeHeli, makeCat, mat, BOX, CHARRED } from './models.js';
 import { buildingAt } from '../sim/map.js';
 import { createDriveFx } from './drive.js';
-import { GLASS_MAT, GLASS_FAR } from './carmodels.js';
+import { GLASS_MAT, GLASS_FAR, plateMaterial } from './carmodels.js';
 import { createRoadFx } from './roadfx.js';
 import { createParked } from './parked.js';
-import { createCrowd } from './crowd.js';
+import { createCrowd, freezeRiders } from './crowd.js';
 import { createIsrael } from './israel.js';
 import { createEffects } from './effects.js';
 import { createProgressFx } from './progressfx.js';
+import { createPoliceFx } from './policefx.js';
 import { createShootFx } from './shootfx.js';
 import { createAimCam } from './aimcam.js';
+import { createActivityFx } from './activityfx.js';
+import { createActionFx } from './actionfx.js';
+import { OFF } from '../debug.js';
+import { createWheels } from './wheels.js';
+import { CARMAT } from './carglb.js';
+import { BAKED } from './bake.js';
 
 const HELI_SMOKE = 200;   // low on purpose: the pixel look, and fast on phones
+const wallAt = (h, y) => !!h && !h.tree && y < h.h;   // a building (not a tree) higher than the camera there
 
 export function createRenderer(canvas, map, opts = {}) {
   // renderer, lights, sky, sea, time of day, post-processing and the quality levels live in render/gfx.js
@@ -42,7 +50,7 @@ export function createRenderer(canvas, map, opts = {}) {
     ['בוא בוא!', 'מה אתה רוצה?!', 'עכשיו אתה בצרות!', 'אתה לא יודע עם מי התעסקת!', 'נו, בוא!', 'יא חצוף!'],
     ['עצור! משטרה!', 'ידיים למעלה!', 'לא לזוז!', 'על הרצפה!'],
     // police tactics (sim/copai.js CALL): cover, flank, reloading, rush, tyres, man down, I see him
-    ['תפוס מחסה!', 'אני מאגף!', 'מחליף מחסנית!', 'קדימה, עכשיו!', 'תירו בגלגלים!', 'שוטר נפגע!', 'אני רואה אותו!'],
+    ['תפוס מחסה!', 'אני מאגף!', 'מחליף מחסנית!', 'קדימה, עכשיו!', 'תירו בגלגלים!', 'שוטר נפגע!', 'אני רואה אותו!', 'רימון!', 'עליו!!!'],
   ];
   const shoutMats = SHOUTS.map((list) => list.map((t) => {
     const cv = document.createElement('canvas');
@@ -59,6 +67,7 @@ export function createRenderer(canvas, map, opts = {}) {
   }));
   const shouts = [];
   scene.add(playerMesh);
+  const policeFx = createPoliceFx(scene);   // the helicopter searchlight at night (policefx.js)
   const progFx = createProgressFx(scene, playerMesh);   // your clothes and the safe house marker (progressfx.js)
 
   // ---- fire, smoke, sparks, debris, marks on the ground, blasts (render/effects.js); all the people (render/crowd.js) ----
@@ -66,6 +75,8 @@ export function createRenderer(canvas, map, opts = {}) {
   // shooting: streaks, flashes, impacts, holes, enemy tells, loose furniture (render/shootfx.js); aim camera (aimcam.js)
   const shootFx = createShootFx(scene, effects, (id) => pools.veh.get(id), sharp);
   const aimCam = createAimCam();
+  const actFx = createActivityFx(scene);   // speed cameras (activityfx.js)
+  const missionFx = createActionFx(scene);   // action mission letter markers, the boxing ring (actionfx.js)
   const puff = effects.puff, rnd = effects.rnd;
   const partMats = {};   // (particle colours live in effects.js now)
   const crowd = createCrowd(scene, sharp, puff, () => gfx.level);   // (puff: smoke from the football fans' flares; the level sets how much detail)
@@ -83,6 +94,7 @@ export function createRenderer(canvas, map, opts = {}) {
   const driveFx = createDriveFx(scene, map, puff);
   const roadFx = createRoadFx(scene, map);   // live traffic lights, satnav arrows
   const parked = createParked(scene, map, sharp);   // kerbside parked cars that are still only data
+  const wheels = createWheels(scene, sharp);   // the real cars' wheels, all drawn together (render/wheels.js)
   playerMesh.rotation.order = 'YXZ';
   const cam = { x: 0, y: 0, z: 0, init: false, fov: 64, baseFov: 64, kick: 0, lift: 0, back: 0 };
   // where the driver's eyes are for the hood camera: forward (share of the drawn length, plus metres) and height
@@ -101,7 +113,32 @@ export function createRenderer(canvas, map, opts = {}) {
     for (const [id, o] of pool) if (!o.userData.live) { scene.remove(o); pool.delete(id); }
   }
 
+  // Every shader the game can need, compiled in one go: at the start (behind the start screen) and when the quality
+  // level changes. Otherwise each one is compiled the first time its thing appears in play (the car models arriving,
+  // the first spark, a burnt-out car...): a freeze of 50-250 ms each time on laptop graphics.
+  function warmUp() {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute([0, -50, 0, 0.1, -50, 0, 0, -50, 0.1], 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute([1, 1, 1, 1, 1, 1, 1, 1, 1], 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
+    const g = new THREE.Group();
+    for (const m of [CARMAT, BAKED, GLASS_MAT, GLASS_FAR, CHARRED, plateMaterial(0)]) g.add(new THREE.Mesh(geo, m));
+    const inst = new THREE.InstancedMesh(geo, wheels.material, 1); inst.castShadow = inst.receiveShadow = sharp; g.add(inst);
+    // the cut-out liveries of the real car models (police band, taxi sign: see-through edges) and a shout bubble
+    const livery = new THREE.MeshLambertMaterial({ map: plateMaterial(0).map, transparent: true, alphaTest: 0.05 });
+    g.add(new THREE.Mesh(geo, livery), new THREE.Sprite(shoutMats[0][0]), new THREE.Sprite(new THREE.SpriteMaterial({ map: livery.map, transparent: true })));   // (and a speech bubble in the haze)
+    g.traverse((o) => { if (o.isMesh && !o.isInstancedMesh) o.castShadow = o.receiveShadow = sharp; });
+    scene.add(g);
+    // (the lights as they will be drawn: the flash lights are off on low; a different number of lights is a different shader)
+    for (const o of scene.children) if (o.isPointLight) o.visible = !!gfx.settings.flash;
+    try { renderer.compile(scene, camera); } catch (e) { console.warn('[warm-up]', e); }
+    scene.remove(g);
+    geo.dispose();   // (not the materials: disposing one would let three.js throw its compiled shader away again)
+  }
+
   function draw(world, camYaw, frameDt, look = {}) {
+    if (gfx.needsWarm) { gfx.needsWarm = false; warmUp(); }
     const p = world.player, now = world.t;
     const dt = Math.min(0.1, Math.max(0, now - lastT));
     lastT = now;
@@ -126,13 +163,14 @@ export function createRenderer(canvas, map, opts = {}) {
       shootFx.posePlayer(playerMesh, p, now);
       if (p.y > 0.05) { const u = playerMesh.userData; u.legL.rotation.x = -0.9; u.legR.rotation.x = 0.5; u.armL.rotation.x = -2.2; }
     }
-    for (const w of ['bat', 'pistol', 'smg', 'rocket', 'shotgun', 'minigun', 'flame']) playerMesh.userData[w].visible = p.weapon === w;
+    for (const w of ['bat', 'pistol', 'smg', 'rocket', 'shotgun', 'minigun', 'flame']) playerMesh.userData[w].visible = p.weapon === w || (w === 'smg' && p.weapon === 'rifle');   // (the rifle borrows the smg's look)
     progFx.update(world);
+    policeFx.update(world, gfx.hour);
 
     crowd.update(world, now, p.x, p.z, camYaw);
-    israel.update(world, now, dt, camYaw);
+    if (!OFF.extras) israel.update(world, now, dt, camYaw);
 
-    sync(pools.veh, world.vehicles, (v) => shadowy(makeVehicle(v)), (o, v) => {
+    sync(pools.veh, world.vehicles, (v) => shadowy(freezeRiders(makeVehicle(v))), (o, v) => {
       const u = o.userData;
       if (v.dead && !u.charred) { charVehicle(o); u.charred = true; }
       if (u.rider && !v.dead) u.rider.visible = v.driver === 'ai';
@@ -154,15 +192,23 @@ export function createRenderer(canvas, map, opts = {}) {
       }
       if (!near(v, 110)) return;
       if (v.burning) {
-        const y = v.y || 0;
-        for (let i = 0; i < 2; i++) puff(Math.random() < 0.5 ? 'fire' : 'hot', v.x + rnd(0.8), y + 1 + Math.random(), v.z + rnd(1.2), rnd(0.6), 2 + Math.random() * 2, rnd(0.6), 0.5, 0.5);
-        puff('smoke', v.x + rnd(0.6), y + 1.8, v.z + rnd(0.6), rnd(0.4), 2.5, rnd(0.4), 1.4, 0.7);
+        // it builds up: thick smoke first, then small flames from the bonnet, then the whole car (time to get out)
+        const y = v.y || 0, k = Math.min(1, (v.burnT || 0) / (v.wasMine || v === p.inVehicle ? 11 : 8));
+        const bx = v.x + Math.sin(v.yaw) * v.T.len * 0.3, bz = v.z + Math.cos(v.yaw) * v.T.len * 0.3;
+        const flames = k < 0.25 ? 0 : k < 0.6 ? 1 : 3;
+        for (let i = 0; i < flames; i++) puff(Math.random() < 0.5 ? 'fire' : 'hot', (flames > 1 ? v.x : bx) + rnd(flames > 1 ? 0.9 : 0.4), y + 1 + Math.random() * (flames > 1 ? 1.4 : 0.5), (flames > 1 ? v.z : bz) + rnd(flames > 1 ? 1.3 : 0.4), rnd(0.6), 2 + Math.random() * 2 * (0.5 + k), rnd(0.6), 0.5, 0.35 + k * 0.4);
+        puff('smoke', bx + rnd(0.6), y + 1.5, bz + rnd(0.6), rnd(0.4), 2.5, rnd(0.4), 1.4, 0.5 + k * 0.5);
+      } else if (v === p.inVehicle && v.hp < v.T.hp * 0.5 && Math.random() < (v.hp < v.T.hp * 0.3 ? 0.5 : 0.2)) {
+        // a hurt car smokes from under the bonnet
+        puff('grey', v.x + Math.sin(v.yaw) * v.T.len * 0.38 + rnd(0.3), (v.y || 0) + 1.1, v.z + Math.cos(v.yaw) * v.T.len * 0.38 + rnd(0.3), rnd(0.4), 1.6, rnd(0.4), 1.1, 0.45);
       } else if (v.dead && v.deadT < 12 && Math.random() < 0.15) {
         puff('smoke', v.x + rnd(0.8), 1.2, v.z + rnd(0.8), rnd(0.3), 1.8, rnd(0.3), 1.6, 0.6);
       }
-    }, (v) => near(v, 230));
+    }, (v) => near(v, gfx.settings.cars || 230) && !(OFF.traffic && v.driver === 'ai') && !(OFF.parked && !v.driver && !v.dead && v !== p.inVehicle));   // (how far cars are drawn: by quality level, render/quality.js)
     driveFx.events(world);
     roadFx.update(world, now);
+    actFx.update(world, now);
+    missionFx.update(world, now);
     parked.update(world, now);
 
     sync(pools.pick, world.pickups, (k) => makePickup(k.kind), (o, k) => {
@@ -201,11 +247,12 @@ export function createRenderer(canvas, map, opts = {}) {
     sync(pools.cat, world.cats, (c) => shadowy(makeCat(c.color)), (o, c) => {
       o.position.set(c.x, c.moving ? Math.abs(Math.sin(now * 14 + c.id)) * 0.06 : 0, c.z);
       o.rotation.y = c.yaw;
-    }, (c) => near(c, 90));
+    }, (c) => near(c, 90) && !OFF.pets);
 
     // the race target: a tall glowing column you can see over the roofs
-    const m = world.mission;
-    beam.visible = !!(m && m.kind === 'race');
+    // (also the place of your current goal: world.guide, set by ui/heistui.js)
+    const m = world.mission && world.mission.kind === 'race' ? world.mission : world.guide && Number.isFinite(world.guide.x) && !world.mission ? world.guide : null;
+    beam.visible = !!m;
     if (beam.visible) {
       // past the edge of sight, draw it at the edge, in the right direction
       const dx = m.x - p.x, dz = m.z - p.z, d = Math.hypot(dx, dz), k = d > 260 ? 260 / d : 1;
@@ -268,11 +315,11 @@ export function createRenderer(canvas, map, opts = {}) {
       if (ev.type === 'shotgun') { for (let i = 0; i < 5; i++) puff('hot', ev.x, 1.3, ev.z, rnd(5), 1 + Math.random() * 2, rnd(5), 0.2, 0.12); shake = Math.max(shake, 0.2); }
     }
     if (bled.size > 300) bled.clear();
-    effects.update(world, dt, now, p.x, p.z, camera.position);
+    if (!OFF.fx) effects.update(world, dt, now, p.x, p.z, camera.position);
 
     // bullet streaks, muzzle flashes, impacts, holes, tells, flying furniture (render/shootfx.js)
     for (const m of tracers) m.visible = false;
-    shootFx.update(world, now, dt, near);
+    if (!OFF.fx) shootFx.update(world, now, dt, near);
     // broken (or mended) street furniture: the city redraws that square's furniture layer once
     if (city.userData.refurnish) for (const ev of world.events) if (ev.type === 'furnbreak' || ev.type === 'furnfix' || ev.type === 'furnglass') city.userData.refurnish(ev.x, ev.z);
 
@@ -297,11 +344,11 @@ export function createRenderer(canvas, map, opts = {}) {
     cam.back += ((v && look.back ? 1 : 0) - cam.back) * Math.min(1, frameDt * 9);
     const yawV = camYaw + Math.PI * cam.back;
     const zoom = look.zoom || 1, pitch = (look.pitch ?? 0.12) + (v ? 0.12 : 0.18) + (mode === 1 ? 0.1 : 0) - cam.kick;
-    const wantDist = (v ? (7.5 + v.T.len * 0.75 + Math.min(3, spd * 0.08)) * (mode === 1 ? 1.6 : 1) : 5.4) * zoom;
+    const wantDist = (v ? (7.5 + v.T.len * 0.75 + Math.min(3, spd * 0.08)) * (mode === 1 ? 1.6 : 1) : 4.9) * zoom;
     // the point the camera looks at lags behind a fast car a little, and rises with jumps
     const fx = p.x, fz = p.z, fy = v ? (v.y || 0) : p.y || 0;
     if (!cam.init || Math.hypot(cam.x - fx, cam.z - fz) > 25) { cam.x = fx; cam.z = fz; cam.y = fy; cam.init = true; }
-    const follow = v ? Math.min(1, frameDt * 9) : 1;
+    const follow = v ? Math.min(1, frameDt * 14) : 1;   // (a short trail only: more would feel like lag)
     cam.x += (fx - cam.x) * follow; cam.z += (fz - cam.z) * follow;
     cam.y += (fy - cam.y) * Math.min(1, frameDt * (fy > cam.y ? 6 : 3));
     shake = Math.max(0, shake - frameDt * 1.6);
@@ -322,15 +369,24 @@ export function createRenderer(canvas, map, opts = {}) {
       const ty = (v ? 1.6 : 1.5) + (v ? cam.y * 0.85 : fy);
       const cp = Math.cos(pitch), sp = Math.sin(pitch);
       const bx = -Math.sin(yawV), bz = -Math.cos(yawV);
+      // walls: march back from the player; the camera stops short of the first wall (checked a little to each side
+      // too, so the edge of the view never cuts into a building in a narrow street)
       let dist = wantDist;
-      for (let s = 1; s <= wantDist; s += 0.5) {
-        const hit = buildingAt(map, cam.x + bx * s * cp, cam.z + bz * s * cp, 0.4);
-        if (hit && !hit.tree && ty + s * sp < hit.h) { dist = Math.max(0.8, s - 0.6); break; }
+      const sxp = -bz * 0.35, szp = bx * 0.35;
+      for (let s = 0.75; s <= wantDist; s += 0.35) {
+        const x = cam.x + bx * s * cp, z = cam.z + bz * s * cp, y = ty + s * sp;
+        // (three plain checks: this runs ~20 times a frame, an array and a closure each time added up)
+        if (wallAt(buildingAt(map, x, z, 0.4), y) || wallAt(buildingAt(map, x + sxp, z + szp, 0.25), y) || wallAt(buildingAt(map, x - sxp, z - szp, 0.25), y)) { dist = Math.max(0.8, s - 0.5); break; }
       }
       camDist += (dist - camDist) * (dist < camDist ? 1 : Math.min(1, frameDt * 5));
-      const cy = Math.max(0.35, ty + camDist * sp);
+      // pulled in close (your back to a wall): rise a little so you still see over your own head
+      const close = Math.max(0, 1 - camDist / Math.max(1, wantDist * 0.55));
+      const cy = Math.max(fy + (v ? 0.35 : 0.5), ty + camDist * sp + close * 0.8);
+      // right up against a wall you would only see the back of your own head: leave it out of the picture
+      if (!v && camDist < 1.4) playerMesh.visible = false;
       camera.position.set(cam.x + bx * camDist * cp + rnd(shake * 0.5), cy + rnd(shake * 0.4), cam.z + bz * camDist * cp + rnd(shake * 0.5));
-      camera.lookAt(cam.x - bx * 5, ty + 0.4 - Math.tan(pitch - 0.2) * 5, cam.z - bz * 5);
+      // where it looks: just over the player, never down into the street at your feet
+      camera.lookAt(cam.x - bx * 5, Math.max(fy + 0.35, ty + 0.4 - Math.tan(pitch - 0.2) * 5), cam.z - bz * 5);
       // a slight lean into the turn at speed
       const roll = v && !v.air ? Math.max(-0.045, Math.min(0.045, -(v.yawRate || 0) * spd * 0.0035)) : 0;
       cam.roll = (cam.roll || 0) + (roll - (cam.roll || 0)) * Math.min(1, frameDt * 4);
@@ -338,10 +394,12 @@ export function createRenderer(canvas, map, opts = {}) {
     }
     driveFx.streaks(v, camera.position, frameDt);   // speed lines (render/drive.js)
     // wider view at speed, and more with nitro
-    const fov = cam.baseFov + (v ? Math.min(16, Math.max(0, spd - 8) * 0.55) * (mode === 2 ? 0.6 : 1) + (v.boosting ? 6 : 0) + (mode === 2 ? 6 : 0) : 0);
+    const fov = cam.baseFov + (v ? Math.min(16, Math.max(0, spd - 8) * 0.55) * (mode === 2 ? 0.6 : 1) + (v.boosting ? 6 : 0) + (v.turboT > 0 ? 4 : 0) + (mode === 2 ? 6 : 0) : 0);
     cam.fov += (fov - cam.fov) * Math.min(1, frameDt * 3);
     if (Math.abs(camera.fov - cam.fov) > 0.05) { camera.fov = cam.fov; camera.updateProjectionMatrix(); }
     aimCam.apply(camera, world, camYaw, frameDt, cam.fov);   // aiming: over the right shoulder (render/aimcam.js)
+    policeFx.applyCam(camera, world, !!world.player.aiming);   // a police car wrecked: a second's cut to the wreck (render/policefx.js)
+    wheels.update(pools.veh);
     city.userData.cull(p.x, p.z, 300);
     gfx.render(world, frameDt);   // light, sky, night lights, post-processing (render/gfx.js)
   }
@@ -350,9 +408,12 @@ export function createRenderer(canvas, map, opts = {}) {
     const w = window.innerWidth || 1, h = window.innerHeight || 1;
     gfx.setSize(w, h);   // how many pixels each quality level draws (render/quality.js)
     camera.aspect = w / h;
-    camera.fov = cam.baseFov = cam.fov = w < h ? 78 : 64;   // wider when the phone is held upright
+    camera.fov = cam.baseFov = cam.fov = userFov + (w < h ? 14 : 0);   // wider when the phone is held upright
     camera.updateProjectionMatrix();
   }
+  // the field of view from the settings (pause menu), for the normal landscape view
+  let userFov = 64;
+  function setBaseFov(f) { if (Number.isFinite(f) && f >= 45 && f <= 100 && f !== userFov) { userFov = f; resize(); } }
   resize();
-  return { draw, resize, gfx, aim: aimCam.screen, camera, info: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, level: gfx.level }) };
+  return { draw, resize, setBaseFov, gfx, aim: aimCam.screen, camera, info: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, level: gfx.level }) };
 }

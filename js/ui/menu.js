@@ -1,13 +1,22 @@
 // The game's structure around the sandbox: the save (localStorage), Continue / New game on the start screen,
 // the pause menu (Esc, the ❚❚ button) with the map, the shop, the wardrobe, achievements, stats and settings,
 // and the summary card at the end of a life. The rules live in sim/progress.js; this file only shows them.
-import { t, toggleLang, onLang } from '../lang.js';
+import { t, toggleLang, onLang, isHe } from '../lang.js';
 import {
   loadSave, writeSave, hasProgress, startGame, createTracker, track, holdRespawn, resetProgress, rankInfo, RANKS,
   UNLOCKS, ACHIEVEMENTS, achProgress, owns, canBuy, buy, equip, unlockById, homeSpot, parkOwnCar, repaintOwnCar, giveLoadout, playerLook,
 } from '../sim/progress.js';
 import { createNotify, money } from './notify.js';
+import { chaseMusicOn, setChaseMusic } from '../chasemusic.js';
 import { ZONES } from '../sim/map.js';
+import { refreshHomes } from '../sim/progress.js';
+import { createHeistUI } from './heistui.js';
+import {
+  CHARS, charOf, charUnlocked, pickChar, hzOf, careerTier, UPGRADES, upgradeState, buyUpgrade, level, FLATS, flatState, buyFlat, applyGear,
+  carModels, pickCarModel, LUX, LUX_COLORS,
+} from '../sim/economy.js';
+import { goalsNow, careerOf, TIERS, tierName, GOALS } from '../sim/career.js';
+import { WANTED, startCarJob, cancelCarJob, carName } from '../sim/heist.js';
 
 const LIFE_HOLD = 9;   // seconds the summary card waits for a tap before the next life starts by itself
 
@@ -16,9 +25,13 @@ export function createProgressUI({ world, input, audio, hud, view, canvas, isTou
   const store = (() => { try { return globalThis.localStorage; } catch { return null; } })();
   const prog = loadSave(store);
   const note = createNotify(doc, audio);
+  const heistUI = createHeistUI({ world, hud, prog });   // goal line, hot cash, the bag, the car list messages (ui/heistui.js)
   let tr = null, started = false, paused = false, page = 'main', beachStart = false, lifeHold = 0, lastYaw = null, lastPitch = 0;
   const S = prog.settings;
   audio.setVolume?.(S.sfx, S.music);
+  // field of view (settings; kept apart from the save like the steering help)
+  try { S.fov = Number(store && store.getItem('tlv-fov')) || 64; } catch { S.fov = 64; }
+  view.setBaseFov?.(S.fov);
   // driving help (Easy / Normal / Pro): kept apart from the save; Easy by default on touch (sim/vehicle.js PRESETS)
   const HANDLING = ['easy', 'normal', 'pro'];
   const handlingLabel = { easy: ['Easy', 'קל'], normal: ['Normal', 'רגיל'], pro: ['Pro', 'מקצועי'] };
@@ -34,7 +47,14 @@ export function createProgressUI({ world, input, audio, hud, view, canvas, isTou
   const info = doc.createElement('div'); info.id = 'saveinfo';
   const newBtn = doc.createElement('button'); newBtn.id = 'newgame'; newBtn.className = 'small';
   const whereBtn = doc.createElement('button'); whereBtn.id = 'startwhere'; whereBtn.className = 'small';
-  if (playBtn) { playBtn.before(info); playBtn.after(newBtn); newBtn.after(whereBtn); }
+  const charBtn = doc.createElement('button'); charBtn.id = 'startchar'; charBtn.className = 'small';
+  if (playBtn) { playBtn.before(info); playBtn.before(charBtn); playBtn.after(newBtn); newBtn.after(whereBtn); }
+  // who you play: tap to go through the characters you have (sim/economy.js CHARS)
+  charBtn.addEventListener('click', () => {
+    const list = CHARS.filter((c) => charUnlocked(prog, c.key)), i = list.findIndex((c) => c.key === hzOf(prog).char);
+    pickChar(prog, list[(i + 1) % list.length].key);
+    writeSave(store, prog); drawStart();
+  });
   let newArmed = 0;
   const starts = () => UNLOCKS.filter((u) => u.cat === 'start' && owns(prog, u.id));
   function drawStart() {
@@ -49,6 +69,8 @@ export function createProgressUI({ world, input, audio, hud, view, canvas, isTou
     const u = unlockById(prog.equip.start);
     whereBtn.textContent = '📍 ' + t('Start from: ', 'מתחילים ב: ') + t(u.en, u.he);
     whereBtn.hidden = starts().length < 2;
+    const c = charOf(hzOf(prog).char);
+    charBtn.innerHTML = `🎭 ${t('Playing as: ', 'משחק בתור: ')}<b>${t(c.name, c.he)}</b><br><small>${t(c.pen, c.phe)} · ${t('tap to change', 'הקש להחלפה')}</small>`;
   }
   newBtn.addEventListener('click', () => {
     if (newArmed > performance.now()) { newArmed = 0; resetProgress(prog); writeSave(store, prog); drawStart(); playBtn && playBtn.click(); return; }
@@ -148,7 +170,9 @@ export function createProgressUI({ world, input, audio, hud, view, canvas, isTou
           ${btn('resume', t('▶ Resume', 'המשך ◀'), 'big go')}
           ${cityMap ? btn('map', t('🗺 City map', '🗺 מפת העיר')) : ''}
           ${world.player.inVehicle ? btn('radio', t('📻 Next station', '📻 תחנה הבאה')) + btn('cam', t('🎥 Camera', '🎥 מצלמה')) : ''}
-          ${btn('shop', t('🛒 Shop', '🛒 חנות'))}
+          ${btn('career', t('🎯 Goals & car list', '🎯 מטרות ורשימת מכוניות'))}
+          ${btn('shop', t('🛒 Shop & upgrades', '🛒 חנות ושדרוגים'))}
+          ${btn('chars', t('🎭 Character', '🎭 דמות'))}
           ${btn('wardrobe', t('👕 Wardrobe', '👕 ארון בגדים'))}
           ${btn('ach', t(`🏆 Achievements ${Object.keys(prog.ach).length}/${ACHIEVEMENTS.length}`, `🏆 הישגים ${Object.keys(prog.ach).length}/${ACHIEVEMENTS.length}`))}
           ${btn('stats', t('📊 Stats', '📊 סטטיסטיקה'))}
@@ -168,12 +192,14 @@ export function createProgressUI({ world, input, audio, hud, view, canvas, isTou
     },
     shop: {
       title: () => t('SHOP', 'חנות'),
-      html: () => `<p class="pm-note">${t('You have', 'יש לך')} <b class="cash">${money(world.money)}</b>. ${t('Earn more with challenges, jobs and mess. Some things need a higher rank.', 'מרוויחים עוד מאתגרים, עבודות ובלגן. חלק מהדברים דורשים דרגה גבוהה יותר.')}</p>
-        ${section(t('Where a new life starts', 'איפה מתחילים חיים חדשים'), ['start'])}
+      html: () => `<p class="pm-note">${t('You have', 'יש לך')} <b class="cash">${money(world.money)}</b>. ${t('Rob shops and deliver cars from the list to earn more.', 'שודדים חנויות ומוסרים מכוניות מהרשימה כדי להרוויח עוד.')}</p>
+        ${upgradeList()}
+        ${flatList()}
         ${section(t('Start with…', 'להתחיל עם…'), ['loadout'])}
-        ${section(t('Home and car', 'בית ואוטו'), ['home', 'car', 'perk'])}
-        ${section(t('Your car’s colour', 'הצבע של האוטו שלך'), ['paint'], true)}`,
-      wire: wireItems,
+        ${section(t('Your own car', 'האוטו שלך'), ['car'])}${carModelList()}
+        ${section(t('Your car’s colour', 'הצבע של האוטו שלך'), ['paint'], true)}
+        ${section(t('Where a new life starts', 'איפה מתחילים חיים חדשים'), ['start'])}`,
+      wire: () => { wireItems(); wireHz(); },
     },
     wardrobe: {
       title: () => t('WARDROBE', 'ארון בגדים'),
@@ -200,7 +226,7 @@ export function createProgressUI({ world, input, audio, hud, view, canvas, isTou
           [t('Driven', 'נסעת'), ((s.drove || 0) / 1000).toFixed(1) + ' km'], [t('On foot', 'ברגל'), ((s.walked || 0) / 1000).toFixed(1) + ' km'],
           [t('People knocked down', 'אנשים שהפלת'), n(s.kills)], [t('Cars wrecked', 'מכוניות שריסקת'), n(s.wrecks)], [t('Police taken down', 'שוטרים שהפלת'), n(s.cops)],
           [t('Challenges done', 'אתגרים שהושלמו'), n(s.missions)], [t('Job shifts', 'משמרות עבודה'), n(s.jobs)],
-          [t('Escapes', 'בריחות מהמשטרה'), n(s.escapes)], [t('Most stars', 'הכי הרבה כוכבים'), '★'.repeat(s.bestStars || 0) || '–'],
+          [t('Escapes', 'בריחות מהמשטרה'), n(s.escapes)], [t('Police cars wrecked', 'ניידות שהפלת'), n(s.copTakedowns)], [t('Biggest chase bounty', 'הפרס הכי גדול במרדף'), '₪' + n(s.bestBounty)], [t('Most stars', 'הכי הרבה כוכבים'), '★'.repeat(s.bestStars || 0) || '–'],
           [t('Best chaos (one life)', 'שיא בלגן (בחיים אחד)'), n(s.bestChaos)], [t('Best combo', 'קומבו הכי טוב'), 'x' + (s.bestCombo || 1)],
           [t('Longest jump', 'הקפיצה הכי ארוכה'), (s.bestAir || 0).toFixed(1) + 's'], [t('Falafels eaten', 'פלאפלים שאכלת'), n(s.falafel)],
           [t('Neighbourhoods seen', 'שכונות שביקרת'), `${Object.keys(s.zones || {}).length}/${Object.keys(ZONES).length}`],
@@ -217,11 +243,13 @@ export function createProgressUI({ world, input, audio, hud, view, canvas, isTou
         return slider('set-sfx', t('Sound effects', 'אפקטים קוליים'), S.sfx, 0, 1, 0.05)
           + slider('set-music', t('Radio / music', 'רדיו / מוזיקה'), S.music, 0, 1, 0.05)
           + slider('set-sens', t('Camera speed', 'מהירות מצלמה'), S.sens, 0.3, 3, 0.1)
+          + slider('set-fov', t('Field of view', 'שדה ראייה'), S.fov || 64, 50, 90, 1)
           + `<div class="pm-grid two">${btn('invert', (S.invert ? '✓ ' : '') + t('Invert up/down look', 'הפוך מבט למעלה/למטה'), S.invert ? 'onn' : '')}
           ${btn('mute', audio.muted ? t('🔇 Sound is off', '🔇 הקול כבוי') : t('🔊 Sound is on', '🔊 הקול פועל'))}
           ${gfx ? btn('gfx', '🖥 ' + esc(gfx.textContent)) : ''}
           ${btn('lang', t('🌐 Language: English', '🌐 שפה: עברית'))}
-          ${btn('handling', t('🚗 Steering help: ', '🚗 עזרה בהיגוי: ') + t(...handlingLabel[handlingNow()]))}</div>`;
+          ${btn('handling', t('🚗 Steering help: ', '🚗 עזרה בהיגוי: ') + t(...handlingLabel[handlingNow()]))}
+          ${btn('chasemusic', chaseMusicOn(store) ? t('🎵 Chase music: on', '🎵 מוזיקת מרדף: פועלת') : t('🎵 Chase music: off', '🎵 מוזיקת מרדף: כבויה'), chaseMusicOn(store) ? 'onn' : '')}</div>`;
       },
       wire: () => {
         const bind = (id, key, fmt) => {
@@ -231,12 +259,14 @@ export function createProgressUI({ world, input, audio, hud, view, canvas, isTou
         };
         const pct = (v) => Math.round(v * 100) + '%';
         bind('set-sfx', 'sfx', pct); bind('set-music', 'music', pct); bind('set-sens', 'sens', (v) => v.toFixed(1) + '×');
+        bind('set-fov', 'fov', (v) => { view.setBaseFov?.(v); try { store && store.setItem('tlv-fov', String(v)); } catch { /* private mode */ } return v + '°'; });
         on('.pm-btn', (el) => {
           const a = el.dataset.act;
           if (a === 'invert') S.invert = !S.invert;
           else if (a === 'mute') audio.toggleMute();
           else if (a === 'gfx') $('gfx').click();
           else if (a === 'lang') toggleLang(doc);
+          else if (a === 'chasemusic') setChaseMusic(!chaseMusicOn(store), store);
           else if (a === 'handling') {
             input.state.handling = HANDLING[(HANDLING.indexOf(handlingNow()) + 1) % HANDLING.length];
             try { store && store.setItem('tlv-handling', input.state.handling); } catch { /* private mode */ }
@@ -254,6 +284,51 @@ export function createProgressUI({ world, input, audio, hud, view, canvas, isTou
           <p class="pm-note">${t('Esc or the ❚❚ button: pause menu (shop, wardrobe, achievements).', 'Esc או כפתור ❚❚: תפריט (חנות, ארון בגדים, הישגים).')}</p>`;
       },
     },
+    career: {
+      title: () => t('WANTED', 'מבוקש'),
+      html: () => {
+        const c = careerOf(prog), tier = c.tier, top = tier >= GOALS.length;
+        const goals = goalsNow(prog).map((g) => {
+          const n = g.need >= 1000 ? `${money(g.have)} / ${money(g.need)}` : `${g.have} / ${g.need}`;
+          return `<div class="hz-goal ${g.done ? 'done' : ''}"><span class="ic">${g.done ? '✅' : '🎯'}</span><div><b>${esc(t(g.def.en, g.def.he))}</b><small>${n} · ${t('pays', 'משלם')} ${money(g.def.money)} + ${g.def.xp} XP</small>
+            <div class="pm-pr"><div style="width:${Math.round(Math.min(1, g.have / g.need) * 100)}%"></div></div></div></div>`;
+        }).join('');
+        const board = WANTED.map((w) => {
+          const got = !!hzOf(prog).board[w.id], open = w.tier <= tier, now = world.carJob && world.carJob.id === w.id;
+          const b = got ? `<button class="pm-buy used" disabled>✓ ${t('Delivered', 'נמסר')}</button>`
+            : !open ? `<button class="pm-buy lock" disabled>🔒 ${t('Level', 'שלב')} ${w.tier + 1}</button>`
+              : now ? `<button class="pm-buy poor" data-car="cancel">${t('Drop it', 'לוותר')}</button>`
+                : `<button class="pm-buy can" data-car="${w.id}">${t('Take job', 'לקחת')}</button>`;
+          return `<div class="pm-item ${now ? 'inuse' : ''}"><span class="sw" style="background:#${LUX_COLORS[w.color][0].toString(16).padStart(6, '0')}"></span><div class="nm"><b>${esc(carName(w, isHe()))}</b><small>${esc(t(w.en, w.he))} · ${money(w.pay)}</small></div>${b}</div>`;
+        }).join('');
+        return `<div class="hz-poster"><h4>${t('WANTED', 'מבוקש')}</h4><b>${esc(t(charOf(hzOf(prog).char).name, charOf(hzOf(prog).char).he))}</b>
+          <small>${t('Career level', 'שלב בקריירה')} ${Math.min(tier + 1, TIERS.length)}/${TIERS.length}: ${esc(tierName(prog, isHe()))} · ★ ${esc(t(rankInfo(prog.xp).en, rankInfo(prog.xp).he))}</small></div>
+          ${top ? `<p class="pm-note">${t('All goals done. You run this city.', 'כל המטרות הושלמו. העיר שלך.')}</p>` : `<h3>${t('Goals now', 'המטרות עכשיו')}</h3>${goals}`}
+          <p class="pm-note">${t('Finish all three to reach the next level: bigger shops to rob, more cars on the list, more upgrades.', 'מסיימים את שלושתן ועולים שלב: חנויות גדולות יותר, עוד מכוניות ברשימה, עוד שדרוגים.')}</p>
+          <h3>${t('Most wanted cars', 'רשימת המכוניות המבוקשות')} (${Object.keys(hzOf(prog).board).length}/${WANTED.length})</h3><div class="pm-list">${board}</div>`;
+      },
+      wire: () => on('[data-car]', (el) => {
+        if (el.dataset.car === 'cancel') cancelCarJob(world);
+        else { cancelCarJob(world); const w = WANTED.find((q) => q.id === el.dataset.car); if (w && startCarJob(world, w)) { const e = world.events[world.events.length - 1]; heistUI.message(t(`The ${carName(w, false)} at ${w.en}. Drop it at the garage. ${money(w.pay)}.`, `ה${carName(w, true)} ב${w.he}. תשאיר במוסך. ${money(w.pay)}.`), t('Uncle Shuki', 'הדוד שוקי')); void e; } }
+        show('career');
+      }),
+    },
+    chars: {
+      title: () => t('CHARACTER', 'דמות'),
+      html: () => `<p class="pm-note">${t('Who do you play? Each one has a small perk.', 'את מי משחקים? לכל אחד יתרון קטן.')}</p><div class="hz-chars">` + CHARS.map((c) => {
+        const on = hzOf(prog).char === c.key, open = charUnlocked(prog, c.key), L = c.look;
+        const sw = [L.top, L.pants, L.skin, L.hair].map((v) => `<span style="background:#${v.toString(16).padStart(6, '0')}"></span>`).join('');
+        return `<button class="hz-char ${on ? 'on' : ''} ${open ? '' : 'lock'}" data-char="${c.key}"><div class="sw">${sw}</div><b>${esc(t(c.name, c.he))}</b><small>${esc(t(c.den, c.dhe))}</small>
+          <em>${open ? (on ? '✓ ' : '★ ') + esc(t(c.pen, c.phe)) : '🔒 ' + t('Career level ', 'שלב בקריירה ') + (c.tier + 1)}</em></button>`;
+      }).join('') + '</div>',
+      wire: () => on('[data-char]', (el) => {
+        if (!pickChar(prog, el.dataset.char)) { note.sounds.no(); return; }
+        note.sounds.coin();
+        applyGear(world, prog); world.player.look = playerLook(prog);
+        heistUI.shout(true);
+        save(); show('chars');
+      }),
+    },
     newgame: {
       title: () => t('NEW GAME', 'משחק חדש'),
       html: () => `<p class="pm-warn">${t('This deletes your rank, money, unlocks, clothes, stats and achievements. Settings stay.', 'זה מוחק את הדרגה, הכסף, מה שקנית, הבגדים, הסטטיסטיקה וההישגים. ההגדרות נשארות.')}</p>
@@ -267,6 +342,8 @@ export function createProgressUI({ world, input, audio, hud, view, canvas, isTou
         world.vehicles = world.vehicles.filter((v) => !v.mine || v === world.player.inVehicle);
         Object.assign(world.player.weapons, { bat: false, pistol: 0 });
         world.player.weapon = 'fist';
+        world.hotCash = 0; world.carJob = null;
+        applyGear(world, prog); refreshHomes(world, prog); world.player.look = playerLook(prog);
         tr = createTracker(world);
         save();
         hud.toast(t('New game. Welcome to Tel Aviv!', 'משחק חדש. ברוך הבא לתל אביב!'), 2.5);
@@ -274,6 +351,45 @@ export function createProgressUI({ world, input, audio, hud, view, canvas, isTou
       }),
     },
   };
+
+  // the short upgrade list (sim/economy.js): one row each, a level, one big button
+  const lockBtn = (tier) => `<button class="pm-buy lock" disabled>🔒 ${t('Career level', 'שלב בקריירה')} ${tier + 1}</button>`;
+  function upgradeList() {
+    return `<h3>${t('Upgrades', 'שדרוגים')}</h3><div class="pm-list">` + UPGRADES.map((u) => {
+      const l = level(prog, u.id), s = upgradeState(prog, u.id, world.money), max = u.price.length;
+      const pips = max > 1 ? ' ' + '●'.repeat(l) + '○'.repeat(max - l) : '';
+      const b = s.why === 'max' ? `<button class="pm-buy used" disabled>✓ ${max > 1 ? 'MAX' : t('Yours', 'שלך')}</button>` : s.why === 'tier' ? lockBtn(s.tier)
+        : `<button class="pm-buy ${s.ok ? 'can' : 'poor'}" data-up="${u.id}">${money(s.price)}</button>`;
+      return `<div class="pm-item ${l ? 'inuse' : ''}"><div class="nm"><b>${esc(t(u.en, u.he))}${pips}</b><small>${esc(t(u.den, u.dhe))}</small></div>${b}</div>`;
+    }).join('') + '</div>';
+  }
+  function flatList() {
+    const home = unlockById('home');
+    const rows = [[home.id, t(home.en, home.he), home.price, owns(prog, 'home') ? 'owned' : canBuy(prog, 'home', world.money).why === 'rank' ? 'rank' : 'ok', 'unlock']]
+      .concat(FLATS.map((f) => { const s = flatState(prog, f.id, world.money); return [f.id, t(f.en, f.he), f.price, s.why === 'owned' ? 'owned' : s.why === 'tier' ? 'tier' + f.tier : 'ok', 'flat']; }));
+    return `<h3>${t('Places to live (wake up here, lose the police here)', 'דירות (מתעוררים פה, נעלמים מהמשטרה פה)')}</h3><div class="pm-list">` + rows.map(([id, name, price, st, kind]) => {
+      const b = st === 'owned' ? `<button class="pm-buy used" disabled>✓ ${t('Yours', 'שלך')}</button>` : st === 'rank' ? `<button class="pm-buy lock" disabled>🔒 ${t('Rank', 'דרגה')} ${home.rank + 1}</button>`
+        : st.startsWith('tier') ? lockBtn(Number(st.slice(4))) : `<button class="pm-buy ${world.money >= price ? 'can' : 'poor'}" data-${kind}="${id}">${money(price)}</button>`;
+      return `<div class="pm-item ${st === 'owned' ? 'inuse' : ''}"><div class="nm"><b>🏠 ${esc(name)}</b></div>${b}</div>`;
+    }).join('') + '</div>';
+  }
+  function carModelList() {
+    if (!owns(prog, 'car')) return '';
+    const models = carModels(prog);
+    if (models.length < 2) return `<p class="pm-note">${t('Deliver a fancy car from the list and your own car can be one too.', 'תמסור אוטו יוקרה מהרשימה, והאוטו שלך יכול להיות כזה.')}</p>`;
+    return '<div class="pm-list">' + models.map((m) => {
+      const on = hzOf(prog).carModel === m, name = m ? t(LUX[m].en, LUX[m].he) : t('Everyday car', 'אוטו רגיל');
+      return `<div class="pm-item ${on ? 'inuse' : ''}"><div class="nm"><b>🚗 ${esc(name)}</b></div>${on ? `<button class="pm-buy used" disabled>✓ ${t('In use', 'בשימוש')}</button>` : `<button class="pm-buy use" data-model="${m}">${t('Use', 'בחר')}</button>`}</div>`;
+    }).join('') + '</div>';
+  }
+  function wireHz() {
+    const fail = (el) => { note.sounds.no(); el.classList.add('shake'); setTimeout(() => el.classList.remove('shake'), 400); hud.toast(t('Not enough money', 'אין מספיק כסף'), 1.5); };
+    const done = () => { note.sounds.coin(); applyGear(world, prog); refreshHomes(world, prog); world.player.look = playerLook(prog); save(); show(page); };
+    on('[data-up]', (el) => (buyUpgrade(prog, world, el.dataset.up) ? done() : fail(el)));
+    on('[data-flat]', (el) => (buyFlat(prog, world, el.dataset.flat) ? done() : fail(el)));
+    on('[data-unlock]', (el) => { if (buy(prog, world, el.dataset.unlock)) { after(unlockById(el.dataset.unlock), true); refreshHomes(world, prog); } else fail(el); });
+    on('[data-model]', (el) => { if (pickCarModel(prog, el.dataset.model)) { repaintOwnCar(world, prog); done(); } });
+  }
 
   // a list of shop items in some categories; swatches for colours
   function section(title, cats, swatch = false) {
@@ -306,7 +422,7 @@ export function createProgressUI({ world, input, audio, hud, view, canvas, isTou
   // what a purchase or a change does right away
   function after(u, bought) {
     const p = world.player;
-    if (u.cat === 'home') world.safeHouse = homeSpot(world.map);
+    if (u.cat === 'home') refreshHomes(world, prog);
     if (u.cat === 'car' && bought) { const v = parkOwnCar(world, prog, { x: p.x, z: p.z, dir: p.yaw }); if (v) hud.toast(t('Your car is parked right by you', 'האוטו שלך חונה ממש לידך'), 2.5); }
     if (u.cat === 'paint') repaintOwnCar(world, prog);
     if (u.cat === 'loadout' && bought && !p.dead) giveLoadout(world, prog);
@@ -325,14 +441,19 @@ export function createProgressUI({ world, input, audio, hud, view, canvas, isTou
       else if (q.type === 'ach') note.achievement(q);
       else if (q.type === 'save') save();
       else if (q.type === 'dead') { lifeHold = LIFE_HOLD; note.lifeCard(q.why, q.summary, endLifeCard); }
-      else if (q.type === 'respawn') { endLifeCard(); if (q.home) setTimeout(() => hud.toast(t('You wake up at home on Shenkin.', 'התעוררת בבית בשינקין.'), 2.5), 1800); }
+      else if (q.type === 'respawn') { endLifeCard(); if (q.home) setTimeout(() => hud.toast(q.flat ? t('You wake up in your flat.', 'התעוררת בדירה שלך.') : t('You wake up at home on Shenkin.', 'התעוררת בבית בשינקין.'), 2.5), 1800); }
       else if (q.type === 'home') hud.toast(q.cleared ? t('🏠 Home! The police lost you.', '🏠 הביתה! המשטרה איבדה אותך.') : t('🏠 Home sweet home', '🏠 בית חם'), 2.5);
       else if (q.type === 'zone') { const z = ZONES[q.zone]; if (z) hud.toast(t('New area: ', 'אזור חדש: ') + t(z[0], z[1]) + ` (${Object.keys(prog.stats.zones).length}/${Object.keys(ZONES).length})`, 2); }
     }
   }
+  let mapSeen = -1;
   function tick(events, frameDt) {
     if (!started || !tr) return;
     handle(track(prog, tr, world, events, frameDt));
+    heistUI.update(events, frameDt);
+    // after hud.js has drawn the minimap this frame, and only when it did (it redraws ~8 times a second; drawing the
+    // markers every frame on top of an old map smeared them and cost a canvas redraw per frame)
+    queueMicrotask(() => { const md = hud.mapDrawn; if (md === undefined || md !== mapSeen) { mapSeen = md; heistUI.drawMap(input.state.camYaw); } });
     if (lifeHold > 0) { lifeHold -= frameDt; holdRespawn(world, lifeHold > 0); if (lifeHold <= 0) note.hideLife(); }
     note.update(prog.xp);
   }
@@ -341,7 +462,8 @@ export function createProgressUI({ world, input, audio, hud, view, canvas, isTou
     if (lastYaw === null) { lastYaw = st.camYaw; lastPitch = st.camPitch; return; }
     const s = S.sens, dy = st.camYaw - lastYaw, dp = st.camPitch - lastPitch;
     if (s !== 1 && Math.abs(dy) < 1.5) st.camYaw = lastYaw + dy * s;
-    if (dp !== 0 && (s !== 1 || S.invert)) st.camPitch = Math.max(-0.35, Math.min(0.75, lastPitch + dp * s * (S.invert ? -1 : 1)));
+    // (the limits: input.js; looking up further is allowed while aiming)
+    if (dp !== 0 && (s !== 1 || S.invert)) st.camPitch = Math.max(st.aimHeld || st.aimToggle || st.padAim ? -1.05 : -0.35, Math.min(0.55, lastPitch + dp * s * (S.invert ? -1 : 1)));
   }
   function lookDone(st) { lastYaw = st.camYaw; lastPitch = st.camPitch; }
   // while paused: nothing moves; the wardrobe turns the camera round to show you from the front
@@ -355,5 +477,5 @@ export function createProgressUI({ world, input, audio, hud, view, canvas, isTou
 
   onLang(() => { drawStart(); if (paused) show(page); });
   function ready() { drawStart(); }
-  return { ready, tick, idle, look, lookDone, pause, resume, save, prog, get paused() { return paused; }, get page() { return page; }, show };
+  return { ready, tick, idle, look, lookDone, pause, resume, save, prog, heist: heistUI, get paused() { return paused; }, get page() { return page; }, show };
 }

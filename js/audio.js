@@ -4,7 +4,7 @@ import { createRadio } from './radio.js';
 export function createAudio() {
   let echo = null;
   const rate = {};
-  let ctx = null, master = null, noise = null, engine = null, siren = null, muted = false, car = null, radio = null, radioOut = null;
+  let ctx = null, master = null, noise = null, engine = null, siren = null, muted = false, car = null, radio = null, radioOut = null, radioDuck = null;
   const vol = { sfx: 1, music: 1 };   // set from the settings menu (ui/menu.js)
 
   const LOUD = matchMedia('(pointer: coarse)').matches ? 1 : 0.5;   // a phone's little speaker needs more
@@ -59,16 +59,26 @@ export function createAudio() {
     echo.inp.gain.value = 0.35; echo.d.delayTime.value = 0.17; echo.fb.gain.value = 0.38; echo.lp.type = 'lowpass'; echo.lp.frequency.value = 1500;
     echo.inp.connect(echo.d); echo.d.connect(echo.lp); echo.lp.connect(echo.fb); echo.fb.connect(echo.d); echo.lp.connect(master);
     radioOut = ctx.createGain(); radioOut.gain.value = LOUD * vol.music; radioOut.connect(limit);   // the radio's own volume (settings menu)
-    radio = createRadio(ctx, radioOut, noise);
+    radioDuck = ctx.createGain(); radioDuck.connect(radioOut);   // the chase music (chasemusic.js) turns the radio down while it plays
+    radio = createRadio(ctx, radioDuck, noise);
   }
 
+  // the noise filters are shared, one per setting (a filter does the same to a sound before or after its volume
+  // envelope, and making a new one for every bang was the costliest part of a gunfight's sound)
+  const filters = new Map();
+  function filt(type, freq, q, echoToo) {
+    freq = Math.round(freq / 25) * 25;   // (random pitches share a few dozen filters)
+    const k = type + freq + '|' + q + (echoToo ? 'e' : '');
+    let f = filters.get(k);
+    if (!f) { f = ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q; f.connect(master); if (echoToo && echo) f.connect(echo.inp); filters.set(k, f); }
+    return f;
+  }
   function burst(vol, dur, type, freq, q = 1, delay = 0) {
     if (vol < 0.005) return;
-    const src = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain(), t = ctx.currentTime + delay;
+    const src = ctx.createBufferSource(), g = ctx.createGain(), t = ctx.currentTime + delay;
     src.buffer = noise; src.loop = true;
-    f.type = type; f.frequency.value = freq; f.Q.value = q;
     g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    src.connect(f).connect(g).connect(master);
+    src.connect(g).connect(filt(type, freq, q, false));
     src.start(t, Math.random()); src.stop(t + dur + 0.02);
   }
   function tone(vol, dur, f0, f1, type = 'sine', delay = 0) {
@@ -83,10 +93,10 @@ export function createAudio() {
   // gun sounds: a noise crack and a tonal thump that also feed the street echo
   function gburst(vol, dur, type, freq, q = 1, delay = 0) {
     if (vol < 0.005) return;
-    const src = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain(), t = ctx.currentTime + delay;
-    src.buffer = noise; src.loop = true; f.type = type; f.frequency.value = freq; f.Q.value = q;
+    const src = ctx.createBufferSource(), g = ctx.createGain(), t = ctx.currentTime + delay;
+    src.buffer = noise; src.loop = true;
     g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    src.connect(f).connect(g); g.connect(master); if (echo) g.connect(echo.inp);
+    src.connect(g).connect(filt(type, freq, q, true));
     src.start(t, Math.random()); src.stop(t + dur + 0.02);
   }
   function gtone(vol, dur, f0, f1, type = 'sine', delay = 0) {
@@ -98,9 +108,11 @@ export function createAudio() {
   }
   const GUN = {
     // crack (bright noise), body (low noise), thump (pitch drop), and a mechanical click
-    pistol: () => { gburst(0.75, 0.07, 'highpass', 1800); gburst(0.7, 0.16, 'lowpass', 900, 0.8); gtone(0.6, 0.11, 230, 55, 'square'); burst(0.1, 0.02, 'bandpass', 4200, 4, 0.05); },
-    smg: () => { gburst(0.55, 0.05, 'highpass', 2400); gburst(0.4, 0.08, 'lowpass', 1300); gtone(0.35, 0.06, 320, 90, 'square'); },
-    minigun: () => { gburst(0.4, 0.04, 'highpass', 2000); gtone(0.3, 0.05, 260, 80, 'sawtooth'); tone(0.05, 0.05, 900 + Math.random() * 60, 880, 'sawtooth'); },
+    // (gunplay: every gun also has a low sine thump under it, felt more than heard)
+    pistol: () => { gburst(0.75, 0.07, 'highpass', 1800); gburst(0.7, 0.16, 'lowpass', 900, 0.8); gtone(0.6, 0.11, 230, 55, 'square'); tone(0.55, 0.14, 110, 40); burst(0.1, 0.02, 'bandpass', 4200, 4, 0.05); },
+    smg: () => { gburst(0.55, 0.05, 'highpass', 2400); gburst(0.4, 0.08, 'lowpass', 1300); gtone(0.35, 0.06, 320, 90, 'square'); tone(0.3, 0.07, 120, 50); },
+    rifle: () => { gburst(0.8, 0.06, 'highpass', 2200); gburst(0.65, 0.18, 'lowpass', 1100, 0.9); gtone(0.5, 0.1, 280, 60, 'square'); tone(0.5, 0.12, 100, 38); burst(0.12, 0.02, 'bandpass', 5200, 5, 0.03); },
+    minigun: () => { gburst(0.4, 0.04, 'highpass', 2000); gtone(0.3, 0.05, 260, 80, 'sawtooth'); tone(0.25, 0.05, 95, 45); tone(0.05, 0.05, 900 + Math.random() * 60, 880, 'sawtooth'); },
     shotgun: () => { gburst(1.0, 0.09, 'highpass', 1200); gburst(1.2, 0.35, 'lowpass', 700, 0.7); gtone(0.9, 0.22, 140, 38, 'square'); burst(0.2, 0.05, 'bandpass', 1800, 3, 0.4); burst(0.25, 0.05, 'bandpass', 900, 3, 0.52); },
   };
 
@@ -119,11 +131,23 @@ export function createAudio() {
         burst(0.12 * v, 0.5, 'bandpass', 2600, 3, 0.35);
         break;
       case 'shot': if (ev && ev.mine && GUN[ev.w]) GUN[ev.w](); else { burst(0.5 * v, 0.09, 'highpass', 1400); tone(0.3 * v, 0.07, 500, 120, 'square'); } break;
-      case 'copshot': gburst(0.45 * v, 0.06, 'highpass', 1500); gburst(0.4 * v, 0.14, 'lowpass', 800); gtone(0.3 * v, 0.09, 200, 60, 'square'); break;
+      case 'copshot': gburst(0.45 * v, 0.06, 'highpass', 1500); gburst(0.4 * v, 0.14, 'lowpass', 800); gtone(0.3 * v, 0.09, 200, 60, 'square'); tone(0.2 * v, 0.1, 100, 45); break;
+      // gunplay: the minigun winding up, an empty gun swapped for the next, an enemy grenade's beep, a kill's thud
+      case 'spinup': tone(0.16, 0.6, 180, 900, 'sawtooth'); burst(0.08, 0.6, 'bandpass', 1400, 2); break;
+      case 'gunempty': burst(0.25, 0.03, 'bandpass', 3000, 5); tone(0.15, 0.06, 700, 500, 'square', 0.12); break;
+      case 'enemynade': tone(0.12 * v, 0.05, 1300, 1100, 'triangle'); break;
+      case 'nadebeep': tone(0.3 * Math.max(0.4, v), 0.07, 2300, 2300, 'square'); break;
       case 'whiz': tone(0.12, 0.12, 2400, 900, 'sine'); burst(0.08, 0.1, 'bandpass', 3000, 2); break;   // a bullet flying past your ear
       case 'reload': burst(0.25, 0.04, 'bandpass', 2500, 3); burst(0.2, 0.05, 'bandpass', 1500, 3, 0.18); break;
       case 'reloaded': burst(0.3, 0.04, 'bandpass', 2000, 4); tone(0.12, 0.04, 900, 600, 'square', 0.06); break;
       case 'headshot': tone(0.25, 0.08, 1500, 1300, 'triangle'); tone(0.15, 0.12, 2200, 2000, 'triangle', 0.05); break;
+      // feel builder: a tick for each hit you land, a deeper double knock for a kill, little rewards while driving
+      case 'hitped': if (ev && ev.kill) { tone(0.22, 0.07, 520, 380, 'square'); tone(0.18, 0.09, 780, 520, 'square', 0.06); tone(0.4, 0.2, 90, 35); } else tone(0.12, 0.03, 1900, 1700, 'square'); break;
+      case 'nearmiss': tone(0.14, 0.07, 1180 + Math.min(4, (ev && ev.chain) || 1) * 160, 1500 + Math.min(4, (ev && ev.chain) || 1) * 160, 'triangle'); break;
+      case 'driftdone': if (ev && ev.turbo) { burst(0.25, 0.35, 'bandpass', 1400, 1.2); tone(0.16, 0.3, 300, 900, 'sawtooth'); } break;
+      case 'lastenemy': tone(0.3, 0.6, 220, 110, 'sine'); break;
+      case 'speedcam': burst(0.3, 0.05, 'highpass', 3000); tone(0.12, 0.25, 1400, 1400, 'sine', 0.05); break;
+      case 'stunt': tone(0.2, 0.12, 660, 660, 'triangle'); tone(0.2, 0.18, 990, 990, 'triangle', 0.1); break;
       case 'bullethit': if (dist < 70) { tone(0.25 * v, 0.06, 180, 70); burst(0.18 * v, 0.05, 'lowpass', 900); } break;
       case 'impact': {
         if (dist > 45) break;
@@ -239,9 +263,10 @@ export function createAudio() {
   function ambient(speed, driving, chased) {
     if (!ctx) return;
     const t = ctx.currentTime, on = !muted && ctx.state === 'running';
-    engine.osc.frequency.setTargetAtTime(48 + Math.abs(speed) * 5.5, t, 0.08);
-    engine.gain.gain.setTargetAtTime(0, t, 0.1);   // (the engine lives in carsound.js now)
-    siren.gain.gain.setTargetAtTime(on && chased ? 0.016 : 0, t, 0.6);
+    // (the old hum is silent: the engine lives in carsound.js now; set once, not every frame)
+    if (!engine.quiet) { engine.quiet = true; engine.gain.gain.setTargetAtTime(0, t, 0.1); }
+    const sv = on && chased ? 0.016 : 0;
+    if (sv !== siren.was) { siren.was = sv; siren.gain.gain.setTargetAtTime(sv, t, 0.6); }
   }
 
   // a hidden tab must go quiet: nothing else would turn the engine hum and siren off
@@ -265,5 +290,6 @@ export function createAudio() {
     if (master) master.gain.setTargetAtTime(LOUD * sfx, ctx.currentTime, 0.05);
     if (radioOut) radioOut.gain.setTargetAtTime(LOUD * music, ctx.currentTime, 0.05);
   }
-  return { unlock, play, ambient, vehicle, nextStation, setVolume, toggleMute: () => (muted = !muted), get muted() { return muted; }, get ctx() { return ctx; }, get out() { return master; } };
+  return { unlock, play, ambient, vehicle, nextStation, setVolume, toggleMute: () => (muted = !muted), get muted() { return muted; }, get ctx() { return ctx; }, get out() { return master; },
+    get musicOut() { return radioOut; }, duckRadio: (k) => { if (radioDuck) radioDuck.gain.setTargetAtTime(k, ctx.currentTime, 0.3); } };
 }

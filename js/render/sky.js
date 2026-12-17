@@ -7,7 +7,7 @@ varying vec3 vDir;
 void main() {
   vDir = position;
   vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-  gl_Position = p;
+  gl_Position = p.xyww;   // on the far plane: drawn last, only where nothing else is (render order below)
 }`;
 
 const FRAG = /* glsl */`
@@ -79,7 +79,9 @@ export function createSky() {
   const material = new THREE.ShaderMaterial({ uniforms, vertexShader: VERT, fragmentShader: FRAG, side: THREE.BackSide, depthWrite: false, depthTest: true, fog: false });
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(500, 32, 16), material);
   mesh.frustumCulled = false;
-  mesh.renderOrder = -10;
+  // drawn after everything solid, at the farthest depth: the cloud shader then only runs for the sky you can actually
+  // see between the buildings, not for the whole screen (that cost a few ms a frame on laptop graphics)
+  mesh.renderOrder = 1e6;
   let clouds = -1;
   return {
     mesh, uniforms,

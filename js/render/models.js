@@ -2,6 +2,9 @@
 import * as THREE from 'three';
 import { BODIES, carGeometry, wheelGeometry, plateMaterial, GLASS_MAT, GLASS_CRACKED, GLASS_FAR } from './carmodels.js';
 import { GEO, buildRig, faceTexture } from './bodyparts.js';
+import { DEBUG } from '../debug.js';
+import { bake, plainChildren } from './bake.js';
+import { CARMAT, loadCarModels, makeRealCar, makeRealBike, updateRealCar, carModelsVersion, carModelsState } from './carglb.js';
 
 const BOX = new THREE.BoxGeometry(1, 1, 1);
 const LIMB = new THREE.BoxGeometry(1, 1, 1).translate(0, -0.5, 0); // hangs from its top, so it can swing
@@ -12,7 +15,7 @@ export function mat(color, basic = false) {
   return mats.get(k);
 }
 export const CHARRED = new THREE.MeshLambertMaterial({ color: 0x1c1a18 });
-export const paintMaterials = () => [PAINTED];   // the car body material, for the shine added in render/citylook.js
+export const paintMaterials = () => [PAINTED, CARMAT];   // the car body materials, for the shine added in render/citylook.js
 
 function box(parent, color, w, h, d, x, y, z, basic = false) {
   const m = new THREE.Mesh(BOX, mat(color, basic));
@@ -60,6 +63,7 @@ export function makePerson(kind, colorIdx = 0, skinIdx = 0) {
     m.position.set(p[0], p[1], p[2]); m.scale.set(s[0], s[1], s[2]);
     if (r) m.rotation.set(r[0], r[1], r[2]);
     if (tag && !show.has(tag)) m.visible = false;
+    m.userData.tag = tag; m.userData.slot = slot;   // (render/progressfx.js dresses the player as a character by these)
     if (tag === 'face') m.castShadow = false;
     parent.add(m);
     return m;
@@ -169,7 +173,7 @@ export function posePerson(g, e, now, gait = null) {
         if (arm.userData.elbow) arm.userData.elbow.rotation.x = -0.1;
       } else if (player && e.weapon === 'bat') { u.armR.rotation.x = -2.9 + t * 11; u.armL.rotation.x = -2.6 + t * 10; }
       else u.armR.rotation.x = -1.7 + t * 3;
-    } else if (player && (e.weapon === 'pistol' || ['smg', 'rocket', 'shotgun', 'minigun', 'flame'].includes(e.weapon))) { u.armR.rotation.x = -1.35; if (eR) eR.rotation.x = 0; }
+    } else if (player && (e.weapon === 'pistol' || ['smg', 'rifle', 'rocket', 'shotgun', 'minigun', 'flame'].includes(e.weapon))) { u.armR.rotation.x = -1.35; if (eR) eR.rotation.x = 0; }
     else if (e.cop && u.pistol && e.state !== 'walk') { u.armR.rotation.x = -1.35; if (eR) eR.rotation.x = 0; }
     else if (e.state === 'fight' && e.arm) u.armR.rotation.x = -0.9;
     else if (player && !e.moving) { u.armL.rotation.z = -0.08; u.armR.rotation.z = 0.08; }
@@ -348,7 +352,7 @@ const SHAPES = {
 // which civilian shape: compact sedans most, then crossovers and small hatches
 const CIVIL = ['sedan', 'sedan', 'sedan', 'suv', 'suv', 'hatch', 'hatch', 'city', 'city', 'van', 'pickup', 'sedan', 'suv'];
 export function vehicleShape(v) {
-  if (v.shape && SHAPES[v.shape] && v.type === 'car') return v.shape;
+  if (v.shape && (SHAPES[v.shape] || BODIES[v.shape]) && v.type === 'car') return v.shape;   // (the fancy ones exist only as lofted bodies)
   if (v.type === 'taxi') return 'sedan';
   if (v.type === 'police') return v.id % 3 === 0 ? 'suv' : 'sedan';
   return CIVIL[(v.id * 7 + v.color) % CIVIL.length];
@@ -508,6 +512,10 @@ export function makeVehicle(v) {
     // lofted low-poly bodies (render/carmodels.js): real bonnets, roofs, arches, tinted glass with the driver inside
     const shape = v.type === 'sherut' || v.type === 'bus' ? v.type : vehicleShape(v), Bd = BODIES[shape];
     const col = v.type === 'car' ? carColor(v) : v.type === 'sherut' ? 0xf2c417 : v.type === 'bus' ? 0x2e8b57 : 0xf6f6f4;
+    loadCarModels(4000);   // (the real models: they load in the background, render/carglb.js)
+    if (DEBUG.cars === 'box') { box(body, col, wid, 1.45, len, 0, 0.85, 0); Object.assign(u, { shape, col, L: len }); }   // (debug switchboard ?cars=box)
+    else if (makeRealCar(g, v, shape, col)) Object.assign(u, { shape, col, extra: v.type === 'car' ? '' : v.type });
+    else {
     const L = len * (v.type === 'car' ? Bd.k : v.type === 'taxi' || v.type === 'police' ? 1.02 : Bd.k);   // the look; the physics keep their own size
     const extra = v.type === 'car' ? '' : v.type;
     const geo = carGeometry(shape, col, wid, L, extra, '', v.id);
@@ -537,6 +545,7 @@ export function makeVehicle(v) {
       u.lightB = box(body, 0xff2a2a, 0.5, 0.15, 0.26, 0.3, top, -L * 0.04, true);
     }
     if (v.type === 'sherut') box(body, 0xffffff, 0.34, 0.2, 0.02, -wid * 0.28, 1.5, L * 0.31, true);   // the route card in the windscreen
+    }
   } else if (v.type === 'tank') {
     const green = 0x5b6b3a, dark = 0x3d4a28;
     box(body, green, wid - 0.9, 1.0, len, 0, 1.15, 0);
@@ -552,6 +561,7 @@ export function makeVehicle(v) {
     box(u.turret, dark, 0.7, 0.25, 0.7, 0.4, 1.0, -0.3);
     box(u.turret, 0x2c331f, 0.26, 0.26, 4.2, 0, 0.5, 3.2);
     box(u.turret, 0x1c1c1c, 0.36, 0.36, 0.5, 0, 0.5, 5.1);
+    bake(body, plainChildren(body)); bake(g, plainChildren(g)); bake(u.turret, u.turret.children);
   } else if (v.type === 'moped' && v.shape === 'motorbike') {
     // a road motorbike: tank, seat, engine block, fairing with a lamp, exhaust
     const c = [0x1f1f22, 0xb3262a, 0x24407a, 0xe8e8e6][v.id % 4];
@@ -565,6 +575,8 @@ export function makeVehicle(v) {
     box(body, 0x333333, 0.66, 0.05, 0.05, 0, 1.12, 0.5);          // bars
     box(body, 0x9a9da2, 0.08, 0.08, 0.7, 0.18, 0.38, -0.35);      // exhaust
     twoWheels(g, u, 0.33, 0.2, 0.74, -0.7);
+  } else if (v.type === 'moped' && makeRealBike(g, v)) {
+    // a real model of a city scooter (render/carglb.js)
   } else if (v.type === 'moped') {
     // a step-through city moped with a delivery box
     box(body, 0xc0392b, 0.36, 0.42, 1.0, 0, 0.62, -0.1);
@@ -593,6 +605,7 @@ export function makeVehicle(v) {
     u.rider2.userData.armL.rotation.x = u.rider2.userData.armR.rotation.x = -0.9;
     body.add(u.rider2);
   }
+  if ((v.type === 'moped' || v.type === 'scooter') && !u.real) bake(body, plainChildren(body));   // (render/bake.js: one mesh, not 5-10)
   if (v.type === 'moped' || v.type === 'scooter' || v.type === 'bicycle') {
     u.rider = makePerson('ped', v.color, v.color);
     u.rider.position.set(0, v.type === 'moped' ? 0.12 : 0.2, v.type === 'moped' ? -0.1 : v.riders === 2 ? 0.02 : -0.1);
@@ -605,9 +618,12 @@ export function makeVehicle(v) {
 
 // swap the body for its damaged look (broken lamps, missing bumpers, cracked glass); cached per look
 export function damageBody(g, v) {
-  const u = g.userData;
+  let u = g.userData;
+  // the real models have just arrived: swap the built-in body for one (once per car)
+  if (u.loft && u.mver !== carModelsVersion() && upgradeSlot()) { u.mver = carModelsVersion(); if (carModelsState() === 'ready') u = upgradeVehicle(g, v); }
   if (!u.shell) return;
   const k = damageKey(v);
+  if (u.real) { updateRealCar(g, v, k); return; }
   if (k === u.dkey) return;
   u.dkey = k;
   if (u.loft) {
@@ -617,6 +633,26 @@ export function damageBody(g, v) {
     return;
   }
   u.shell.geometry = carBody(u.shape, u.col, v.T.wid, u.L, u.extra, k);
+}
+
+// a few swaps per frame at most, so the moment the models arrive does not stutter
+let slotT = 0, slots = 0;
+function upgradeSlot() {
+  const t = performance.now();
+  if (t - slotT > 12) { slotT = t; slots = 0; }
+  return slots++ < 4;
+}
+// rebuild a car in place with its real model (the group stays the same object: the scene's pools keep it)
+function upgradeVehicle(g, v) {
+  const fresh = makeVehicle(v), nu = fresh.userData;
+  if (!nu.real) return g.userData;
+  const old = g.userData;
+  for (const c of [...g.children]) g.remove(c);
+  for (const c of [...fresh.children]) g.add(c);
+  for (const k of ['live', 'lastYaw', 'spin', 'trail', 'mver']) if (old[k] !== undefined) nu[k] = old[k];
+  g.userData = nu;
+  g.traverse((o) => { if (o.isMesh && o !== nu.glass && !o.material.transparent) o.castShadow = o.receiveShadow = true; });
+  return nu;
 }
 
 export function charVehicle(g) {
@@ -630,7 +666,7 @@ export function makePickup(kind) {
   spin.position.y = 0.9;
   g.add(spin);
   g.userData.spin = spin;
-  const glow = { bat: 0xffd24a, pistol: 0xffd24a, smg: 0xffd24a, shotgun: 0xffd24a, minigun: 0xff4a3a, flame: 0xff7a3a, rocket: 0xff4a3a, grenades: 0xff7a3a, cash: 0x6dff8a, health: 0xff6b8a }[kind];
+  const glow = { bat: 0xffd24a, pistol: 0xffd24a, smg: 0xffd24a, rifle: 0xffd24a, ammo: 0xffd24a, shotgun: 0xffd24a, minigun: 0xff4a3a, flame: 0xff7a3a, rocket: 0xff4a3a, grenades: 0xff7a3a, cash: 0x6dff8a, health: 0xff6b8a }[kind];
   const ring = new THREE.Mesh(BOX, new THREE.MeshBasicMaterial({ color: glow, transparent: true, opacity: 0.55 }));
   ring.scale.set(1.3, 0.03, 1.3); ring.position.y = 0.06;
   g.add(ring);
@@ -642,20 +678,33 @@ export function makePickup(kind) {
   else if (kind === 'flame') { box(spin, 0xb5371f, 0.3, 0.6, 0.3, 0, 0, -0.3); box(spin, 0x333333, 0.1, 0.1, 1.0, 0, 0.1, 0.3); box(spin, 0xff8a1e, 0.14, 0.14, 0.14, 0, 0.1, 0.85); }
   else if (kind === 'rocket') { box(spin, 0x4b5a3a, 0.24, 0.24, 1.3, 0, 0, 0); box(spin, 0xcc3322, 0.2, 0.2, 0.3, 0, 0, 0.75); }
   else if (kind === 'grenades') { box(spin, 0x3d6b35, 0.34, 0.42, 0.34, 0, 0, 0); box(spin, 0xbbbbbb, 0.12, 0.12, 0.12, 0, 0.27, 0); }
+  else if (kind === 'rifle') { box(spin, 0x2a2d2a, 0.12, 0.2, 1.25, 0, 0.1, 0.1); box(spin, 0x2a2d2a, 0.11, 0.38, 0.12, 0, -0.14, 0.05); box(spin, 0x4a3f30, 0.13, 0.26, 0.4, 0, 0.02, -0.62); }
+  else if (kind === 'ammo') { box(spin, 0x4b5a3a, 0.5, 0.3, 0.3, 0, 0, 0); box(spin, 0xd8b24a, 0.3, 0.06, 0.2, 0, 0.18, 0); }   // (gunplay builder)
   else if (kind === 'cash') { box(spin, 0x2fae4e, 0.6, 0.3, 0.1, 0, 0, 0); box(spin, 0xd9ffd9, 0.2, 0.2, 0.11, 0, 0, 0, true); }
   else { box(spin, 0xffffff, 0.5, 0.5, 0.5, 0, 0, 0); box(spin, 0xe02020, 0.52, 0.16, 0.36, 0, 0, 0, true); box(spin, 0xe02020, 0.52, 0.36, 0.16, 0, 0, 0, true); }
+  bake(spin, spin.children);
   return g;
 }
 
 export { BOX };
 
 // a pair-friendly grey cooking-gas cylinder with a valve cap
-export function makeGas() {
+export function makeGas(e) {
   const g = new THREE.Group();
+  if (e && e.kind === 'barrel') {
+    // a red fuel drum (gunplay builder): ribs, a lid, a yellow warning band
+    box(g, 0xc0281e, 0.62, 0.92, 0.62, 0, 0.46, 0);
+    box(g, 0x8e1c14, 0.66, 0.05, 0.66, 0, 0.3, 0); box(g, 0x8e1c14, 0.66, 0.05, 0.66, 0, 0.62, 0);
+    box(g, 0xf2c230, 0.635, 0.12, 0.635, 0, 0.46, 0);
+    box(g, 0x7a1810, 0.5, 0.03, 0.5, 0, 0.935, 0); box(g, 0x222222, 0.1, 0.05, 0.1, 0.15, 0.96, 0.12);
+    bake(g, g.children);   // one mesh, not six (render/bake.js)
+    return g;
+  }
   box(g, 0xb8bec4, 0.55, 1.25, 0.55, 0, 0.62, 0);
   box(g, 0xa3aab0, 0.42, 0.14, 0.42, 0, 1.31, 0);
   box(g, 0xd8352a, 0.16, 0.16, 0.16, 0, 1.44, 0, true);
   box(g, 0x2a2a2a, 0.04, 0.5, 0.04, 0.22, 1.1, 0.25);
+  bake(g, g.children);
   return g;
 }
 
@@ -675,6 +724,7 @@ export function makeHeli() {
   box(u.rotor, 0x222222, 11, 0.08, 0.35, 0, 0, 0);
   box(u.rotor, 0x222222, 0.35, 0.08, 11, 0, 0, 0);
   u.light = box(g, 0xff2a2a, 0.3, 0.2, 0.3, 0, 1.0, 0.6, true);
+  bake(g, plainChildren(g)); bake(u.rotor, u.rotor.children);
   return g;
 }
 
@@ -688,5 +738,6 @@ export function makeCat(color = 0) {
   for (const sx of [-1, 1]) box(g, col, 0.05, 0.08, 0.04, sx * 0.06, 0.5, 0.3);
   box(g, col, 0.05, 0.3, 0.05, 0, 0.4, -0.26);
   for (const [sx, sz] of [[-1, 1], [1, 1], [-1, -1], [1, -1]]) box(g, col, 0.05, 0.16, 0.05, sx * 0.07, 0.08, sz * 0.17);
+  bake(g, g.children);   // one mesh, not nine (render/bake.js)
   return g;
 }

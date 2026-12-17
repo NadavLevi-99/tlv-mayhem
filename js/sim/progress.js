@@ -7,6 +7,7 @@ import { heatLevel, comboMult } from './score.js';
 import { spawnVehicle, NITRO_MAX } from './vehicle.js';
 import { startAtBeach, maxHp } from './israel.js';
 import { stepSpawn } from './spawn.js';
+import { newHz, sanitizeHz, hzOf, charOf, applyGear, lifeGear, ownedFlatSpots, spawnLux, LUX } from './economy.js';
 
 export const SAVE_KEY = 'tlv-mayhem-save';
 export const SAVE_VERSION = 1;
@@ -138,7 +139,7 @@ const achDone = (a, prog) => (a.test ? a.test(prog.stats, prog) : a.val(prog.sta
 export function newProgress(settings) {
   return {
     v: SAVE_VERSION, started: false, money: NEW_GAME_MONEY, xp: 0,
-    owned: {}, equip: { ...DEFAULT_EQUIP }, stats: {}, ach: {},
+    owned: {}, equip: { ...DEFAULT_EQUIP }, stats: {}, ach: {}, hz: newHz(),
     settings: cleanSettings(settings),
     savedAt: 0,
   };
@@ -170,6 +171,7 @@ export function sanitize(raw) {
   if (o.ach && typeof o.ach === 'object') for (const a of ACHIEVEMENTS) if (o.ach[a.id]) p.ach[a.id] = Number.isFinite(o.ach[a.id]) ? o.ach[a.id] : 1;
   if (o.equip && typeof o.equip === 'object') for (const slot of Object.keys(SLOTS)) { const id = o.equip[slot]; if (owns(p, id) && U[id].cat === SLOTS[slot]) p.equip[slot] = id; }
   p.savedAt = cleanNum(o.savedAt, 1e15);
+  p.hz = sanitizeHz(o.hz);   // upgrades, flats, character, car list, career (sim/economy.js)
   return p;
 }
 
@@ -227,7 +229,11 @@ export function equip(prog, id) {
 }
 const equipped = (prog, slot) => U[owns(prog, prog.equip[slot]) ? prog.equip[slot] : DEFAULT_EQUIP[slot]];
 // what the renderer needs to dress you: { shirt: 0xRRGGBB, hat: 'none'|'cap'|'tembel'|'crown', glasses: bool }
-export const playerLook = (prog) => ({ shirt: equipped(prog, 'shirt').value, hat: equipped(prog, 'hat').value, glasses: equipped(prog, 'glasses').value });
+// (+ char: the character you play, sim/economy.js; the white tee is "the character's own top")
+export const playerLook = (prog) => {
+  const c = charOf(hzOf(prog).char), sh = equipped(prog, 'shirt');
+  return { shirt: sh.id === 'shirt-white' ? c.look.top : sh.value, hat: equipped(prog, 'hat').value, glasses: equipped(prog, 'glasses').value, char: c.key, body: c.look };
+};
 export const paintHex = (prog) => equipped(prog, 'paint').value;
 
 // ---------------- places ----------------
@@ -256,6 +262,21 @@ export function homeSpot(map) {
   map.homeSpot = spot;
   return spot;
 }
+// every place you can wake up and lose the police: Shenkin (if bought) and the flats (sim/economy.js)
+export function refreshHomes(world, prog) {
+  const list = [];
+  if (owns(prog, 'home')) list.push(homeSpot(world.map));
+  for (const f of ownedFlatSpots(world.map, prog)) list.push(f);
+  world.safeHouses = list.filter(Boolean);
+  world.safeHouse = world.safeHouses[0] || null;
+  return world.safeHouses;
+}
+const nearestHome = (world, x, z) => {
+  const list = world.safeHouses && world.safeHouses.length ? world.safeHouses : world.safeHouse ? [world.safeHouse] : [];
+  let best = null, bd = Infinity;
+  for (const h of list) { const d = Math.hypot(h.x - x, h.z - z); if (d < bd) { bd = d; best = h; } }
+  return best;
+};
 function startSpot(world, prog) {
   const id = equipped(prog, 'start').id;
   if (id === 'start-home') return homeSpot(world.map);
@@ -279,6 +300,7 @@ export function giveLoadout(world, prog) {
   const p = world.player;
   if (owns(prog, 'bat')) { p.weapons.bat = true; p.weapon = 'bat'; }
   if (owns(prog, 'pistol')) { p.weapons.pistol = Math.max(p.weapons.pistol || 0, 30); p.weapon = 'pistol'; }
+  lifeGear(world, prog);   // body armour, the character's perk, the guns from the upgrade list
 }
 
 // your own car, parked on the kerb near a spot; there is only ever one
@@ -290,7 +312,8 @@ export function parkOwnCar(world, prog, spot) {
   const n = nearestRoad(world.map, spot.x + Math.sin(spot.dir || 0) * 8, spot.z + Math.cos(spot.dir || 0) * 8);
   if (!n) return null;
   const off = (n.road.width || 8) / 2 - 1.3;
-  const v = spawnVehicle(world, 'car', n.x + Math.cos(n.dir) * off, n.z - Math.sin(n.dir) * off, n.dir, null);
+  const model = hzOf(prog).carModel, x = n.x + Math.cos(n.dir) * off, z = n.z - Math.sin(n.dir) * off;
+  const v = LUX[model] ? spawnLux(world, model, x, z, n.dir) : spawnVehicle(world, 'car', x, z, n.dir, null);
   v.mine = true; v.ownPaint = paintHex(prog);
   return v;
 }
@@ -302,7 +325,8 @@ export function repaintOwnCar(world, prog) {
     if (!v.mine || v.dead) continue;
     if (v === p.inVehicle) continue;
     world.vehicles = world.vehicles.filter((o) => o !== v);
-    const c = spawnVehicle(world, 'car', v.x, v.z, v.yaw, null);
+    const model = hzOf(prog).carModel;
+    const c = LUX[model] ? spawnLux(world, model, v.x, v.z, v.yaw) : spawnVehicle(world, 'car', v.x, v.z, v.yaw, null);
     c.mine = true; c.ownPaint = paintHex(prog);
     return c;
   }
@@ -313,7 +337,8 @@ export function repaintOwnCar(world, prog) {
 export function startGame(world, prog, { beach = false } = {}) {
   prog.started = true;
   world.money = prog.money;
-  world.safeHouse = owns(prog, 'home') ? homeSpot(world.map) : null;
+  applyGear(world, prog);
+  refreshHomes(world, prog);
   if (!beach) {
     const id = equipped(prog, 'start').id;
     if (id === 'start-beach') startAtBeach(world);
@@ -401,7 +426,7 @@ export function track(prog, tr, world, events, dt) {
 
   // which neighbourhood
   tr.zoneT -= dt;
-  if (tr.zoneT <= 0 && map.origin && !p.dead) {
+  if (tr.zoneT <= 0 && map.origin && !p.dead && !(world.isr && world.isr.inside)) {   // not while inside a kiosk (its room sits off in a corner of the map)
     tr.zoneT = 0.5;
     const z = zoneAt(map, p.x, p.z);
     if (z) { s.zones = s.zones || {}; if (!s.zones[z]) { s.zones[z] = 1; if (Object.keys(s.zones).length > 1) notes.push({ type: 'zone', zone: z }); } }
@@ -419,9 +444,12 @@ export function track(prog, tr, world, events, dt) {
       case 'escaped': {
         bump(s, 'escapes');
         if (tr.chaseMax >= 5) bump(s, 'escape5');
-        addXp(prog, tr, 40 * Math.max(1, tr.chaseMax), notes, 'escape');
+        addXp(prog, tr, 40 * Math.max(1, tr.chaseMax) + (e.bonusXp || 0), notes, 'escape');   // (bonusXp: the length of the chase, sim/pursuit.js)
+        best(s, 'longestChase', world.stats.longestChase || 0); best(s, 'chaseTopSpeed', world.stats.chaseTopSpeed || 0);
+        best(s, 'bestBounty', e.bounty || 0);   // (the chase bounty, sim/pursuit.js)
         break;
       }
+      case 'copTakedown': bump(s, 'copTakedowns'); best(s, 'bestTakedownCombo', e.combo || 1); addXp(prog, tr, 20 * (e.combo || 1), notes); break;
       case 'helidown': bump(s, 'helis'); addXp(prog, tr, 100, notes, 'heli'); break;
       case 'buy':
         if (/falafel/i.test(e.en || '')) bump(s, 'falafel');
@@ -438,6 +466,7 @@ export function track(prog, tr, world, events, dt) {
       case 'wasted': case 'busted': {
         bump(s, e.type === 'busted' ? 'arrests' : 'deaths');
         tr.deathMoney = world.money;
+        tr.downAt = { x: p.x, z: p.z };
         const [share, cap] = BILL[e.type];
         tr.bill = Math.min(cap, Math.round(world.money * share));
         notes.push({ type: 'dead', why: e.type, summary: { ...tr.life, chaos: Math.max(tr.life.chaos, e.chaos || 0), bill: tr.bill } });
@@ -447,12 +476,15 @@ export function track(prog, tr, world, events, dt) {
         // the game halves your money; here you pay the hospital bill or the bail instead
         world.money = Math.max(0, tr.deathMoney - (tr.bill || 0));
         tr.lastMoney = world.money; tr.lastChaos = world.chaos;
-        world.safeHouse = owns(prog, 'home') ? homeSpot(map) : null;
-        if (world.safeHouse) { const h = world.safeHouse; moveTo(world, h.x, h.z, h.dir); tr.atHome = true; }
+        if (owns(prog, 'home') || Object.keys(hzOf(prog).flats).length) refreshHomes(world, prog);
+        else if (!world.safeHouse) world.safeHouses = [];
+        // you wake up at the home nearest to where it went wrong
+        const wake = nearestHome(world, tr.downAt ? tr.downAt.x : p.x, tr.downAt ? tr.downAt.z : p.z);
+        if (wake) { moveTo(world, wake.x, wake.z, wake.dir); tr.atHome = true; }
         giveLoadout(world, prog);
         parkOwnCar(world, prog, { x: p.x, z: p.z, dir: p.yaw });
         tr.life = newLife(world);
-        notes.push({ type: 'respawn', home: !!world.safeHouse });
+        notes.push({ type: 'respawn', home: !!wake, flat: wake && wake.id ? wake.id : null });
         break;
       }
       default:
@@ -462,7 +494,7 @@ export function track(prog, tr, world, events, dt) {
   if (level === 0) tr.chaseMax = 0; else tr.chaseMax = Math.max(tr.chaseMax, level);
 
   // the safe house: get to the door and the police lose you, and you get patched up
-  const h = world.safeHouse;
+  const h = nearestHome(world, p.x, p.z);
   if (h && !p.dead) {
     const d = Math.hypot(h.x - p.x, h.z - p.z);
     const inside = v ? d < 7 && Math.abs(v.speed || 0) < 4 : d < 4;

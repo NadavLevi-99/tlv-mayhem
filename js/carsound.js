@@ -49,9 +49,14 @@ export function createCarSound(ctx, master, noise) {
   let type = '', lastGear = 1, dipT = 0, hornStart = null;
 
   // called every frame with the vehicle you are in (or null) and how hard the throttle is pressed
+  let lastT = -1, wasLive = null;
   function update(v, throttle, on) {
     const t = ctx.currentTime;
     const live = on && v && !v.dead;
+    // about 30 times a second is plenty for the engine (its notes glide over 30-100 ms anyway); the horn's patterns
+    // and switching on / off still answer at once. (Every call adds ~20 automation events for the sound thread.)
+    if (live === wasLive && !(v && v.horn) && hornStart === null && t >= lastT && t - lastT < 0.03) return;
+    lastT = t; wasLive = live;
     out.gain.setTargetAtTime(live ? 1 : 0, t, 0.08);
     if (!live) { hg.gain.setTargetAtTime(0, t, 0.02); return; }
     const spd = Math.hypot(v.speed || 0, v.slip || 0), k = Math.min(1, spd / 42);

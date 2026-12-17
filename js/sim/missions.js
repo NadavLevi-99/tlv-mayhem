@@ -67,7 +67,8 @@ export function stepMissions(world, dt) {
   const m = world.mission;
   if (m && m.job) return;   // a sherut / taxi / delivery job runs itself (sim/jobs.js)
   if (!m) {
-    if (p.dead) return;
+    if (p.dead || world.rob || world.carJob) return;   // no new challenge during a hold-up or a car job (sim/heist.js)
+    if (world.noChallenges) return;   // the career goals lead instead (main.js sets this)
     world.missionT = (world.missionT ?? 3) - dt;
     if (world.missionT > 0) return;
     const pick = KINDS.filter((k) => k !== world.lastMission);

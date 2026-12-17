@@ -116,4 +116,4 @@ body.driving .tb.drv { display: block; }
   background: radial-gradient(ellipse at center, rgba(60,170,255,0) 55%, rgba(60,170,255,.32) 100%); }
 body.boost #hud::before { opacity: 1; }
 
-#street { transition: opacity .4s; }
+#street { transition: opacity .4s; bottom: max(40px, calc(env(safe-area-inset-bottom) + 34px)); font-size: 17px; font-weight: 700; padding: 3px 12px; background: rgba(0,0,0,.4); border-radius: 8px; }

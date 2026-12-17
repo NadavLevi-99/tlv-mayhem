@@ -460,12 +460,33 @@ export function atlasMaterial(tex, opts = {}) {
   return m;
 }
 
+// Newly painted slots of the sign pictures are sent to the graphics chip one small piece at a time (render/gfx.js
+// sets how); until then, or if that is not possible, the whole picture is sent again.
+let UPLOAD = null;
+export function setSlotUploader(fn) { UPLOAD = fn; }
+// The slot goes up as plain bytes (turned upside down here, as the texture is): handing WebGL a canvas instead made
+// the browser wait for the graphics chip now and then (20-30 ms a sign).
+const scratch = new Map();
+function sendSlots(tex, canvas, list) {
+  if (!list.length) return;
+  if (!UPLOAD || typeof document === 'undefined') { tex.needsUpdate = true; return; }
+  const g = canvas.getContext('2d', { willReadFrequently: true });
+  for (let k = 0; k < list.length; k++) {
+    const [ox, oy, w, h] = list[k], key = w + 'x' + h;
+    let sc = scratch.get(key);
+    if (!sc) { sc = { w, h, data: new Uint8Array(w * h * 4) }; scratch.set(key, sc); }
+    const src = g.getImageData(ox, oy, w, h).data, row = w * 4;
+    for (let y = 0; y < h; y++) sc.data.set(src.subarray((h - 1 - y) * row, (h - y) * row), y * row);
+    if (!UPLOAD(tex, sc, ox, canvas.height - oy - h, k === list.length - 1)) { tex.needsUpdate = true; return; }
+  }
+}
+
 // The street-name plates: one 2048² picture with slots that chunks borrow and give back.
 export function signBoard() {
   const W = 256, H = 40, cols = S / W, rows = Math.floor(S / H);
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = S;
-  const g = canvas.getContext('2d');
+  const g = canvas.getContext('2d', { willReadFrequently: true });   // kept in main memory: copying a slot out never waits for the GPU
   g.fillStyle = '#1456a8'; g.fillRect(0, 0, S, S);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -483,7 +504,7 @@ export function signBoard() {
     g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.direction = 'rtl'; g.font = 'bold 19px "Noto Sans Hebrew", Arial, sans-serif'; g.fillText(he || en, ox + W / 2, oy + 15, W - 16);
     g.direction = 'ltr'; g.font = 'bold 11px Arial, sans-serif'; g.fillText(en, ox + W / 2, oy + 31, W - 16);
-    tex.needsUpdate = true;
+    sendSlots(tex, canvas, [[ox, oy, W, H]]);
     s = { i, refs: 1, uv: [ox / S, 1 - (oy + H) / S, W / S, H / S] };
     slots.set(key, s);
     return s.uv;
@@ -501,13 +522,13 @@ export function signBoard() {
 function slotPool(width, height, sw, sh, paint) {
   const canvas = document.createElement('canvas');
   canvas.width = width; canvas.height = height;
-  const g = canvas.getContext('2d');
+  const g = canvas.getContext('2d', { willReadFrequently: true });   // kept in main memory: copying a slot out never waits for the GPU
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
   const cols = Math.floor(width / sw), rows = Math.floor(height / sh), slots = new Map(), free = [];
   for (let i = cols * rows - 1; i >= 0; i--) free.push(i);
-  let dirty = false;
+  let dirty = [];
   function take(key, ...args) {
     let s = slots.get(key);
     if (s) { s.refs++; return s.uv; }
@@ -516,14 +537,14 @@ function slotPool(width, height, sw, sh, paint) {
     g.save(); g.translate(ox, oy); g.beginPath(); g.rect(0, 0, sw, sh); g.clip(); g.clearRect(0, 0, sw, sh);
     paint(g, sw, sh, ...args);
     g.restore();
-    dirty = true;
+    dirty.push([ox, oy, sw, sh]);
     s = { i, refs: 1, uv: [(ox + 1) / width, 1 - (oy + sh - 1) / height, (sw - 2) / width, (sh - 2) / height] };
     slots.set(key, s);
     return s.uv;
   }
   function give(key) { const s = slots.get(key); if (s && --s.refs <= 0) { slots.delete(key); free.push(s.i); } }
   // one upload after a whole chunk took its slots
-  function flush() { if (dirty) { tex.needsUpdate = true; dirty = false; } }
+  function flush() { if (dirty.length) { sendSlots(tex, canvas, dirty); dirty = []; } }
   return { tex, take, give, flush, used: () => slots.size, size: cols * rows };
 }
 

@@ -7,6 +7,7 @@ import { damagePlayer, damagePed } from './combat.js';
 import { damageVehicle } from './vehicle.js';
 import { copGun, gunFight } from './copai.js';
 import { makeLook, styleAt, STYLES } from './folk.js';
+import { crewPed } from './crews.js';
 
 const SCARE = { explosion: 30, shot: 25, crash: 10, hit: 12, die: 12, punch: 8, whack: 12, fire: 15, shotgun: 25 };
 // what makes a tough guy turn round and come for you instead of running
@@ -460,6 +461,8 @@ function scareOff(world, ped, ev) {
   ped.state = 'flee'; ped.fleeX = ev.x; ped.fleeZ = ev.z; ped.fleeT = 6; ped.fleeYaw = null;
 }
 
+const FAR_WALK = 45;
+let tick = 0;
 export function stepPeds(world, dt) {
   const p = world.player;
   const scares = world.events.filter((e) => SCARE[e.type] && !e.onPlayer);
@@ -468,25 +471,34 @@ export function stepPeds(world, dt) {
   const zips = world.vehicles ? world.vehicles.filter((v) => !v.dead && Math.abs(v.speed || 0) > 3 && ZIPPY.has(v.type)) : [];
   for (const q of world.peds) if ((q.role === 'escoot' || q.role === 'courier') && q.moving && q.state === 'walk') zips.push(q);   // riders on the pavement too
   let arresting = false;
+  tick++;
   for (const ped of world.peds) {
     const busy = stepBody(world, ped, dt);
     if (ped.state === 'dead') { ped.deadT += dt; continue; }
+    // people just walking along away from you (over 45 m) think half as often, twice as far each time: nobody can see
+    // the difference at that distance, and it halves their cost (not when something just scared the street)
+    let pdt = dt;
+    if (!busy && ped.state === 'walk' && !scares.length && !ped.cop && !ped.crew && !ped.boxer && !(ped.burnT > 0) && !(ped.dizzyT > 0)) {
+      const fx = ped.x - p.x, fz = ped.z - p.z;
+      if (fx * fx + fz * fz > FAR_WALK * FAR_WALK) { if ((ped.id + tick) & 1) continue; pdt = dt * 2; }
+    }
     ped.moving = false;
     if (ped.burnT > 0 && ped.safe) stepAside(world, ped, ped.x, ped.z);
     if (ped.burnT > 0) {
-      ped.burnT -= dt;
-      damagePed(world, ped, 10 * dt, !!ped.burnBy, ped.x, ped.z);
+      ped.burnT -= pdt;
+      damagePed(world, ped, 10 * pdt, !!ped.burnBy, ped.x, ped.z);
       if (ped.state === 'dead') continue;
       if (ped.state !== 'flee' && !ped.cop) { ped.state = 'flee'; ped.fleeX = ped.x; ped.fleeZ = ped.z; ped.fleeT = 3; ped.fleeYaw = null; ped.pose = null; ped.seat = null; }
     }
     if (busy) continue;
     if (Math.hypot(ped.x - p.x, ped.z - p.z) > 150) continue;
-    if (ped.cop) { if (stepCopPed(world, ped, dt)) arresting = true; continue; }
+    if ((ped.crew || ped.boxer) && crewPed(world, ped, pdt)) continue;   // rival crews, fight-club boxers (sim/crews.js)
+    if (ped.cop) { if (stepCopPed(world, ped, pdt)) arresting = true; continue; }
     if (ped.dizzyT > 0) {
       // seeing stars: a slow wobbly stagger
-      ped.dizzyT -= dt;
+      ped.dizzyT -= pdt;
       const a = ped.yaw + Math.sin(world.t * 5 + ped.id) * 1.2;
-      moveTo(world, ped, ped.x + Math.sin(a), ped.z + Math.cos(a), 0.7, dt);
+      moveTo(world, ped, ped.x + Math.sin(a), ped.z + Math.cos(a), 0.7, pdt);
       if (ped.dizzyT <= 0 && ped.state !== 'fight') { ped.state = 'flee'; ped.fleeX = p.x; ped.fleeZ = p.z; ped.fleeT = 6; ped.fleeYaw = null; }
       continue;
     }
@@ -500,15 +512,15 @@ export function stepPeds(world, dt) {
         break;
       }
     }
-    if (zips.length && ped.state !== 'fight' && dodge(world, ped, zips, dt)) continue;
+    if (zips.length && ped.state !== 'fight' && dodge(world, ped, zips, pdt)) continue;
     ped.weave = (ped.state === 'walk' || ped.state === 'browse') ? weave(grid, ped) : 0;
-    if (ped.state === 'walk') { if (ped.role === 'jog' || ped.role === 'stroll') stepPromenade(world, ped, dt); else stepWalk(world, ped, dt); }
-    else if (ped.state === 'flee') stepFlee(world, ped, dt);
-    else if (ped.state === 'fight') { if (!gunFight(world, ped, dt, moveTo)) stepFight(world, ped, dt); }   // some toughs carry a pistol (copai.js)
-    else if (ped.state === 'play') stepPlay(world, ped, dt);
-    else if ((ped.state === 'sit' || ped.state === 'vend' || ped.state === 'queue') && ped.seat) stepSeat(world, ped, dt);
-    else if (ped.state === 'browse') stepBrowse(world, ped, dt);
-    else if (ped.state === 'duck') { ped.duckT -= dt; if (ped.duckT <= 0) ped.state = 'vend'; }
+    if (ped.state === 'walk') { if (ped.role === 'jog' || ped.role === 'stroll') stepPromenade(world, ped, pdt); else stepWalk(world, ped, pdt); }
+    else if (ped.state === 'flee') stepFlee(world, ped, pdt);
+    else if (ped.state === 'fight') { if (!gunFight(world, ped, pdt, moveTo)) stepFight(world, ped, pdt); }   // some toughs carry a pistol (copai.js)
+    else if (ped.state === 'play') stepPlay(world, ped, pdt);
+    else if ((ped.state === 'sit' || ped.state === 'vend' || ped.state === 'queue') && ped.seat) stepSeat(world, ped, pdt);
+    else if (ped.state === 'browse') stepBrowse(world, ped, pdt);
+    else if (ped.state === 'duck') { ped.duckT -= pdt; if (ped.duckT <= 0) ped.state = 'vend'; }
   }
   if (arresting && !p.dead) {
     world.bustT += dt;

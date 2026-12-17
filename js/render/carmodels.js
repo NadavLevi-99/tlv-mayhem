@@ -29,6 +29,18 @@ export const BODIES = {
   bus: { k: 1.0, r: 0.48, axle: 1.6, floor: 0.4, belt: 1.32, rw: 0.99, winTop: 2.5, roofIn: 0.96, roof: 3.0, pillars: [0.3, 0.1, -0.1, -0.3], glassZ: [-0.47, 0.5],
     top: [[0.5, 0.62], [0.495, 2.94], [0.48, 3.0], [-0.48, 3.0], [-0.5, 2.9], [-0.5, 0.62]] },
 };
+// the fancy ones (sim/vehicle.js FANCY): a low two-door sports coupe, an open convertible (deck behind the screen, the
+// people show), a tall long luxury SUV and a long big saloon
+Object.assign(BODIES, {
+  coupe: { k: 1.02, r: 0.33, axle: 0.78, floor: 0.26, belt: 0.8, rw: 0.78, roof: 1.26, pillars: [], glassZ: [-0.24, 0.1],
+    top: [[0.5, 0.47], [0.47, 0.64], [0.3, 0.74], [0.14, 0.8], [-0.03, 1.24], [-0.15, 1.26], [-0.37, 0.9], [-0.47, 0.84], [-0.5, 0.64]] },
+  cabrio: { k: 0.98, r: 0.32, axle: 0.74, floor: 0.27, belt: 0.84, rw: 0.8, roof: 1.2, pillars: [], glassZ: [0.02, 0.04],
+    top: [[0.5, 0.5], [0.47, 0.67], [0.3, 0.77], [0.15, 0.84], [0.05, 1.2], [0.03, 0.9], [-0.38, 0.9], [-0.47, 0.86], [-0.5, 0.66]] },
+  luxsuv: { k: 1.1, r: 0.4, axle: 0.86, floor: 0.42, belt: 1.16, rw: 0.86, roof: 1.8, pillars: [-0.08], glassZ: [-0.44, 0.16],
+    top: [[0.5, 0.72], [0.47, 1.02], [0.32, 1.12], [0.2, 1.18], [0.04, 1.76], [-0.42, 1.8], [-0.5, 1.6], [-0.5, 0.98]] },
+  saloon: { k: 1.14, r: 0.34, axle: 0.86, floor: 0.3, belt: 0.95, rw: 0.8, roof: 1.46, pillars: [-0.08], glassZ: [-0.32, 0.12],
+    top: [[0.5, 0.56], [0.47, 0.78], [0.36, 0.86], [0.2, 0.94], [0.02, 1.44], [-0.24, 1.46], [-0.36, 1.02], [-0.47, 0.98], [-0.5, 0.76]] },
+});
 const lerpTop = (pts, zf) => {
   if (zf >= pts[0][0]) return pts[0][1];
   for (let i = 1; i < pts.length; i++) {
@@ -175,7 +187,14 @@ export function trimParts(shape, paint, W, L, extra) {
     p.push([paint, W, 0.3, 0.08, 0, top + 0.14, bz0 + 0.04], [paint, W, 0.34, 0.08, 0, top + 0.16, bz1]);
     p.push([DARK, 0.06, 0.06, 0.9, 0.6, top + 0.33, bz1 + 0.4], [DARK, 0.06, 0.06, 0.9, -0.6, top + 0.33, bz1 + 0.4]);   // a roll bar
   }
-  if (shape === 'suv' || shape === 'pickup') for (const sx of [-1, 1]) p.push([DARK, 0.05, 0.05, L * 0.5, sx * W * 0.36, B.roof + 0.04, -L * 0.12]);   // roof rails
+  if (shape === 'coupe') {   // a low wing on the boot lid, two fat exhausts
+    const by2 = lerpTop(B.top, -0.44);
+    p.push([DARK, W * 0.86, 0.04, 0.22, 0, by2 + 0.14, -L * 0.45], [DARK, 0.05, 0.12, 0.08, W * 0.3, by2 + 0.07, -L * 0.45], [DARK, 0.05, 0.12, 0.08, -W * 0.3, by2 + 0.07, -L * 0.45]);
+  }
+  if (shape === 'coupe' || shape === 'saloon' || shape === 'luxsuv') for (const sx of [-1, 1]) p.push([CHROME, 0.09, 0.07, 0.12, sx * W * 0.3, B.floor + 0.04, -L / 2 - 0.04]);
+  if (shape === 'cabrio') p.push([DARK, W * 0.8, 0.12, 0.08, 0, 1.0, -L * 0.12]);   // roll hoops behind the seats
+  if (shape === 'saloon' || shape === 'luxsuv') p.push([CHROME, W * 0.52, 0.03, 0.04, 0, B.belt - 0.03, L / 2 - 0.02]);   // a chrome line over the grille
+  if (shape === 'suv' || shape === 'pickup' || shape === 'luxsuv') for (const sx of [-1, 1]) p.push([DARK, 0.05, 0.05, L * 0.5, sx * W * 0.36, B.roof + 0.04, -L * 0.12]);   // roof rails
   if (shape === 'van') p.push([DARK, 0.03, 0.8, 0.02, W / 2 + 0.005, 1.25, -L * 0.04], [DARK, 0.02, 1.3, 0.02, 0, 1.2, -L / 2 - 0.005]);   // sliding-door line, back doors
   if (shape === 'bus') {
     p.push([DARK, W * 0.9, 0.3, 0.05, 0, 2.75, L / 2 + 0.005]);   // the route sign over the windscreen
@@ -225,7 +244,7 @@ export function carGeometry(shape, paint, W, L, extra = '', dmg = '', seed = 0) 
   return g;
 }
 
-export const GLASS_MAT = new THREE.MeshLambertMaterial({ color: GLASS_TINT, transparent: true, opacity: 0.62, depthWrite: false });
+export const GLASS_MAT = new THREE.MeshLambertMaterial({ color: GLASS_TINT, transparent: true, opacity: 0.74, depthWrite: false });
 export const GLASS_FAR = new THREE.MeshLambertMaterial({ color: GLASS_TINT });
 export const GLASS_CRACKED = new THREE.MeshLambertMaterial({ color: 0xa7b2ba, transparent: true, opacity: 0.85 });
 

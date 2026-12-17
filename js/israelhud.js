@@ -36,7 +36,7 @@ export function createIsraelHud(doc, toast) {
       actT = now;
       const act = p.dead ? null : nearbyAction(world);
       // on a phone the blue button itself says what it does, so the line above it is only for plain information
-      const text = act && !(touch && act.type !== 'info') ? (touch ? '' : 'E: ') + t(act.en, act.he) : '';
+      const text = act && !(touch && act.type !== 'info') ? (touch ? '' : 'F: ') + t(act.en, act.he) : '';
       if (text !== lastText) { lastText = text; prompt.textContent = text; prompt.style.display = text ? 'block' : 'none'; }
       const label = act && act.type !== 'info' ? (touch ? t(act.en, act.he) : act.type === 'food' ? t('BUY', 'קנה') : act.type === 'garage' ? t('FIX', 'מוסך') : act.type === 'gym' ? t('GYM', 'כושר') : t('JOB', 'עבודה')) : '';
       if (btn && label !== lastBtn) { lastBtn = label; btn.hidden = !label; btn.textContent = label; }

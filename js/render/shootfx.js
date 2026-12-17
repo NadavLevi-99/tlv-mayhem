@@ -76,6 +76,13 @@ export function createShootFx(scene, effects, getVehMesh, sharp) {
     const m = new THREE.Mesh(colGeo, new THREE.MeshBasicMaterial({ color: 0xeaf6ff, transparent: true, opacity: 0.72, depthWrite: false }));
     m.visible = false; scene.add(m); cols.push(m);
   }
+  // an enemy grenade on the ground: a red ring that pulses where it will go off
+  const ringGeo = new THREE.RingGeometry(0.85, 1, 28).rotateX(-Math.PI / 2);
+  const nadeRings = [];
+  for (let i = 0; i < 3; i++) {
+    const m = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0xff2a1a, transparent: true, opacity: 0.8, depthWrite: false, fog: false }));
+    m.visible = false; m.renderOrder = 3; scene.add(m); nadeRings.push(m);
+  }
   const holes = [];
   let holeNext = 0;
   const seenShot = new WeakSet();
@@ -96,7 +103,7 @@ export function createShootFx(scene, effects, getVehMesh, sharp) {
       case 'shot': case 'shotgun': {
         if (Math.hypot(ev.x - p.x, ev.z - p.z) > 1) break;
         const yaw = ev.yaw ?? world.camYaw, pitch = ev.pitch ?? (p.aimPitch || 0), m = muzzleOf(p, yaw, pitch);
-        const big = ev.type === 'shotgun' ? 1.5 : ev.w === 'minigun' ? 0.9 : ev.w === 'smg' ? 0.8 : 1;
+        const big = ev.type === 'shotgun' ? 1.5 : ev.w === 'minigun' ? 0.9 : ev.w === 'smg' ? 0.8 : ev.w === 'rifle' ? 1.1 : 1;
         flashAt(m[0], m[1], m[2], yaw, big);
         // brass out of the right side
         const s = Math.sin(yaw), c = Math.cos(yaw);
@@ -127,9 +134,14 @@ export function createShootFx(scene, effects, getVehMesh, sharp) {
         }
         break;
       }
+      case 'whiz': {
+        // a warning shot lands beside you: a kick of dust (and you hear it crack past)
+        if (ev.mx !== undefined) for (let i = 0; i < 4; i++) puff('dust', ev.mx, 0.1, ev.mz, rnd(1), 1 + Math.random() * 1.5, rnd(1), 0.5, 0.12);
+        break;
+      }
       case 'bullethit': {
         if (!nearP) break;
-        const n = ev.zone === 'head' ? 9 : 5;
+        const n = ev.zone === 'head' ? 12 : ev.w === 'minigun' || ev.w === 'smg' ? 4 : 6;
         for (let i = 0; i < n; i++) puff('blood', ev.x, ev.y, ev.z, ev.ux * 3 + rnd(1.5), 0.5 + Math.random() * 2, ev.uz * 3 + rnd(1.5), 0.5, ev.zone === 'head' ? 0.13 : 0.11);
         break;
       }
@@ -201,7 +213,7 @@ export function createShootFx(scene, effects, getVehMesh, sharp) {
       if (!v.holes && !v.flat) continue;
       const o = getVehMesh(v.id);
       if (!o || !o.visible) continue;
-      if (v.flat && o.userData.wheels) o.userData.wheels.forEach((w, i) => { const f = v.flat[i] ? 0.7 : 1; if (w.scale.y !== f) { w.scale.y = f; w.scale.z = f; } });
+      if (v.flat && o.userData.wheels) o.userData.wheels.forEach((w, i) => { const b = w.userData.size ?? (w.userData.size = w.scale.y), f = (v.flat[i] ? 0.7 : 1) * b; if (w.scale.y !== f) { w.scale.y = f; w.scale.z = f; } });   // (relative to the wheel's own size: the real car models' wheels are scaled)
       if (!v.holes) continue;
       o.updateMatrixWorld();
       for (const h of v.holes) {
@@ -236,6 +248,18 @@ export function createShootFx(scene, effects, getVehMesh, sharp) {
     for (const e of world.peds) if (e.tellT && e.tellT > now && e.state !== 'dead' && nearFn(e, 70)) tell(e.x, (e.y || 0) + 1.35, e.z, e.tellFrom ?? now - 0.5, e.tellT);
     for (const v of world.vehicles) if (v.tellT && v.tellT > now && !v.dead && nearFn(v, 70)) tell(v.x, (v.y || 0) + 1.45, v.z, v.tellFrom ?? now - 0.5, v.tellT);
     tellM.count = n; tellM.instanceMatrix.needsUpdate = true; tellM.instanceColor.needsUpdate = true;
+
+    // enemy grenades on the ground: a pulsing red ring the size of the blast
+    let nr = 0;
+    for (const g of world.projectiles) {
+      if (!g.enemy || nr >= nadeRings.length) continue;
+      const m = nadeRings[nr++], landed = g.t >= 1;
+      const x = landed ? g.x : g.tx ?? g.x, z = landed ? g.z : g.tz ?? g.z;
+      m.visible = true; m.position.set(x, 0.06, z);
+      m.scale.setScalar(6 * (landed ? 1 : 0.6) * (0.92 + 0.08 * Math.sin(now * 18)));
+      m.material.opacity = landed ? 0.55 + 0.35 * (Math.sin(now * 20) > 0 ? 1 : 0) : 0.35;
+    }
+    for (let i = nr; i < nadeRings.length; i++) nadeRings[i].visible = false;
 
     // spilt fuel: dark rainbow puddles; burning ones are fire
     n = 0;
@@ -305,9 +329,10 @@ export function createShootFx(scene, effects, getVehMesh, sharp) {
     if (!u.armR) return;
     if (u.aimZ) { u.armL.rotation.z = 0; u.aimZ = false; }
     if (p.inVehicle || p.dead || p.downT > 0) return;
-    const gun = ['pistol', 'smg', 'shotgun', 'minigun', 'flame', 'rocket'].includes(p.weapon);
-    if (!gun || !(p.aiming || now - (p.fireT ?? -9) < 0.9)) return;
-    const pitch = (p.aimPitch || 0) + (p.recoilP || 0) * 0.8;
+    const gun = ['pistol', 'smg', 'rifle', 'shotgun', 'minigun', 'flame', 'rocket'].includes(p.weapon);
+    // up at the aim: aiming, just fired, or facing a locked enemy (p.faceYaw)
+    if (!gun || !(p.aiming || Number.isFinite(p.faceYaw) || now - (p.fireT ?? -9) < 0.9)) return;
+    const pitch = (p.lock && !p.aiming ? p.lock.pitch : (p.aimPitch || 0)) + (p.recoilP || 0) * 0.8;
     u.armR.rotation.x = -Math.PI / 2 - pitch;
     if (p.weapon !== 'pistol' || p.aiming) { u.armL.rotation.x = -Math.PI / 2 - pitch + 0.15; u.armL.rotation.z = -0.45; }
     if (p.weapon === 'rocket') u.armR.rotation.x = -Math.PI + 0.3;

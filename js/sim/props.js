@@ -5,18 +5,21 @@ import { randomRoadPointNear, buildingAt } from './map.js';
 import { explode } from './combat.js';
 
 export const GAS = { hp: 25, radius: 7, fuse: 0.25, max: 16 };
+// a red fuel drum: a bigger bang that also leaves the ground burning (the explosion lights spilt fuel)
+export const BARREL = { hp: 30, radius: 9.5, fuse: 0.35 };
 
-export function spawnGas(world, x, z) {
-  const g = { id: world.nextId++, kind: 'gas', x, z, hp: GAS.hp, boomT: null, byPlayer: false };
+export function spawnGas(world, x, z, kind = 'gas') {
+  const g = { id: world.nextId++, kind, x, z, hp: kind === 'barrel' ? BARREL.hp : GAS.hp, boomT: null, byPlayer: false };
   world.props.push(g);
   return g;
 }
+export const spawnBarrel = (world, x, z) => spawnGas(world, x, z, 'barrel');
 
 export function damageProp(world, g, dmg, byPlayer) {
   if (g.boomT !== null || dmg <= 0) return;
   g.hp -= dmg;
   if (byPlayer) g.byPlayer = true;
-  if (g.hp <= 0) g.boomT = world.t + GAS.fuse;
+  if (g.hp <= 0) g.boomT = world.t + (g.kind === 'barrel' ? BARREL.fuse : GAS.fuse);
 }
 
 export function stepProps(world) {
@@ -29,7 +32,7 @@ export function stepProps(world) {
   const due = world.props.filter((g) => g.boomT !== null && world.t >= g.boomT);
   if (!due.length) return;
   world.props = world.props.filter((g) => !due.includes(g));
-  for (const g of due) { if (g.byPlayer) world.stats.gas++; explode(world, g.x, g.z, GAS.radius, g.byPlayer); }
+  for (const g of due) { if (g.byPlayer) world.stats.gas++; explode(world, g.x, g.z, g.kind === 'barrel' ? BARREL.radius : GAS.radius, g.byPlayer); }
 }
 
 // keep a few bottles standing near the player, against the building walls beside the pavement
@@ -46,6 +49,8 @@ export function spawnProps(world, rng) {
       const back = off - 0.6;
       const bx = s.x - Math.cos(s.dir) * back * side, bz = s.z + Math.sin(s.dir) * back * side;
       if (!buildingAt(world.map, bx, bz, 0.35)) {
+        // now and then a red fuel drum instead (gunplay: something big to shoot in a fight)
+        if (rng() < 0.25) { spawnBarrel(world, bx, bz); return; }
         spawnGas(world, bx, bz);
         // they usually stand in pairs
         const px = bx + Math.sin(s.dir) * 0.75, pz = bz + Math.cos(s.dir) * 0.75;

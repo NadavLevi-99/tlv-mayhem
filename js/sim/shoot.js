@@ -3,10 +3,12 @@
 // a car window, a wall, a lamp post, a flying chair or the sea. Also the aim assist (soft lock) maths.
 import { buildingAt, coastAt, lineClear } from './map.js';
 import { wrapAngle } from './geom.js';
+import { heatLevel } from './score.js';
 
 // spread and recoil are angles in radians; full/end: damage is whole up to `full` metres and falls to minDmg at `end`
 export const GUNS = {
   pistol: { mag: 12, reload: 1.1, hip: 0.02, aim: 0.004, bloom: 0.03, max: 0.1, recover: 0.3, move: 0.02, kick: 0.045, kickYaw: 0.012, full: 25, end: 60, minDmg: 0.5 },
+  rifle: { mag: 30, reload: 1.5, hip: 0.009, aim: 0.002, bloom: 0.006, max: 0.04, recover: 0.25, move: 0.012, kick: 0.022, kickYaw: 0.01, full: 40, end: 80, minDmg: 0.6 },
   smg: { mag: 30, reload: 1.6, hip: 0.012, aim: 0.006, bloom: 0.005, max: 0.07, recover: 0.2, move: 0.015, kick: 0.016, kickYaw: 0.012, full: 15, end: 45, minDmg: 0.4 },
   minigun: { mag: Infinity, reload: 0, hip: 0.024, aim: 0.016, bloom: 0.002, max: 0.06, recover: 0.15, move: 0.01, kick: 0.007, kickYaw: 0.008, full: 20, end: 50, minDmg: 0.5 },
   shotgun: { mag: 6, reload: 2.2, hip: 0.05, aim: 0.035, bloom: 0, max: 0.05, recover: 0.2, move: 0, kick: 0.09, kickYaw: 0.02, full: 6, end: 18, minDmg: 0.3 },
@@ -17,18 +19,24 @@ export const ZONE_MULT = { head: 2.5, body: 1, legs: 0.7 };
 export const PED_R = 0.32, PED_H = 1.8, HEAD_Y = 1.45, LEGS_Y = 0.85;
 export const EYE_Y = 1.45;   // where your bullets start, above the ground you stand on
 export const RECOIL_BACK = 7;   // how fast the kick settles (per second, exponential)
-export const REGEN = { wait: 6, rate: 4, upTo: 60 };   // out of fire this long, health creeps back up to this
+export const REGEN = { wait: 4, rate: 8, upTo: 80 };   // out of fire this long, health creeps back up to this
 // how tall each kind of vehicle is (its box for bullets)
 const VEH_H = { car: 1.5, taxi: 1.5, police: 1.55, sherut: 2.1, bus: 3.1, moped: 1.3, scooter: 1.2, bicycle: 1.2, tank: 2.4 };
 const isProtected = (ped) => !!(ped.safe || ped.protected || ped.kid || ped.soldier || ped.baby);
 
+// how many rounds a full magazine holds (the shop's bigger-magazine upgrade sets p.magMult: world.gear.gunMag)
+export function magCap(p, w) {
+  const g = GUNS[w];
+  if (!g) return 0;
+  return g.mag === Infinity ? Infinity : Math.max(1, Math.round(g.mag * (p.magMult || 1)));
+}
 // rounds in the magazine (made lazily: a gun you pick up comes loaded)
 export function magOf(p, w) {
   const g = GUNS[w];
   if (!g) return 0;
   if (!p.mag) p.mag = {};
   if (g.mag === Infinity) return p.weapons[w] || 0;
-  if (p.mag[w] === undefined || p.mag[w] > (p.weapons[w] || 0)) p.mag[w] = Math.min(g.mag, p.weapons[w] || 0);
+  if (p.mag[w] === undefined || p.mag[w] > (p.weapons[w] || 0)) p.mag[w] = Math.min(magCap(p, w), p.weapons[w] || 0);
   return p.mag[w];
 }
 
@@ -252,3 +260,164 @@ export function assistPick(world, o, yaw, pitch, cone, hip, skipVehicle, range =
 
 // how much slower the camera turns with the crosshair on a target (touch "sticky aim"); 1 = normal
 export function aimSlow(onTarget, touch) { return onTarget ? (touch ? 0.45 : 0.7) : 1; }
+
+// ---------- target lock ----------
+// With a gun out, the game picks who you are fighting: the lock ring sits on them and your shots go to them (with the
+// gun's spread). It prefers whoever is shooting at you, then armed enemies, then other enemies, and the one nearest
+// your crosshair; civilians are only locked when you point right at them. Turning the camera a little towards
+// someone else moves the lock there; Q (or a tap on them) picks the next one. Pure maths on the world: no DOM.
+export const LOCK = {
+  range: 42, carRange: 45,   // metres
+  cone: 1.05, carCone: 1.75, // how far round from the camera's direction (radians): in front on foot, front and sides in a car
+  civCone: 0.06,             // a civilian must be this close to the crosshair (plus their size)
+  cls: [0, 0.45, 0.8, 0.9, 1.3, 0.3],   // how much each kind counts against: shooting at you, armed, enemy, enemy vehicle, civilian, boom
+  boomNear: 4.5, boomSafe: 10,   // a gas bottle or fuel drum with an enemy this close (and you at least boomSafe away) is worth a shot
+  off: 2.0, dist: 0.008,     // per radian off the crosshair, per metre away
+  stick: 0.4, stickFlick: 0.06, flick: 0.035,   // the current lock's head start; less while you are turning the camera
+  hold: 1.6,                 // a target you picked yourself (Q, tap) is kept this long
+  covered: 0.6,              // someone ducked behind a car counts against (so the one leaning out gets the lock)
+  tight: 0.9,                // held this long while standing still, the lock closes in on the head (pistol, rifle)
+};
+export const CLS = { shooter: 0, armed: 1, enemy: 2, car: 3, civ: 4, boom: 5 };
+export const isProtectedPed = isProtected;
+export const isArmed = (q) => !!(q.cop || q.gun || q.arm);
+// is this person part of the fight against you
+export function isEnemy(world, q) {
+  if (q.state === 'dead' || isProtected(q)) return false;
+  if (q.hostile || q.state === 'fight') return true;
+  return !!q.cop && heatLevel(world) >= 1;
+}
+// 0..4 (CLS), or -1 when not a target at all
+export function lockClass(world, q) {
+  if (q.kind === 'gas' || q.kind === 'barrel') {
+    // something that goes bang right next to an enemy (and far enough from you)
+    if (q.boomT !== null && q.boomT !== undefined) return -1;
+    const p = world.player;
+    if (Math.hypot(q.x - p.x, q.z - p.z) < LOCK.boomSafe) return -1;
+    for (const e of world.peds) if (Math.abs(e.x - q.x) < LOCK.boomNear && Math.abs(e.z - q.z) < LOCK.boomNear && Math.hypot(e.x - q.x, e.z - q.z) < LOCK.boomNear && isEnemy(world, e)) return CLS.boom;
+    return -1;
+  }
+  if (q.T) {   // a vehicle: a rival crew's car, or police when you are wanted
+    if (q.dead || q === world.player.inVehicle) return -1;
+    if (q.tellT || (q.firedAtT !== undefined && world.t - q.firedAtT < 2.5)) return CLS.shooter;
+    return q.crew || (q.type === 'police' && heatLevel(world) >= 2) ? CLS.car : -1;
+  }
+  if (q.state === 'dead' || isProtected(q)) return -1;
+  if (!isEnemy(world, q)) return CLS.civ;
+  if (q.tellT || (q.firedAtT !== undefined && world.t - q.firedAtT < 2.5)) return CLS.shooter;
+  return isArmed(q) ? CLS.armed : CLS.enemy;
+}
+// where on them the shots go: the chest (or the head once the lock has tightened)
+export function lockPoint(q, head) {
+  if (q.T) return (q.y || 0) + 0.9;
+  if (q.kind === 'gas' || q.kind === 'barrel') return 0.6;
+  const y = q.y || 0;
+  if (q.lying || q.air) return y + 0.35;
+  return y + (head ? 1.6 : q.crouch ? 0.85 : 1.15);
+}
+
+// every lockable thing round you: { ent, cls, off (signed radians from the crosshair, + = to the right), d, yaw }
+export function lockCandidates(world, o, camYaw, pitch, inCar) {
+  const out = [];
+  const range = inCar ? LOCK.carRange : LOCK.range, cone = inCar ? LOCK.carCone : LOCK.cone;
+  const look = (q, cls, size) => {
+    const dx = q.x - o[0], dz = q.z - o[2];
+    if (Math.abs(dx) > range || Math.abs(dz) > range) return;
+    const d = Math.hypot(dx, dz);
+    if (d > range || d < 0.5) return;
+    const yaw = Math.atan2(dx, dz), off = wrapAngle(yaw - camYaw);
+    if (Math.abs(off) > cone + size / d) return;
+    if (cls === CLS.civ) {
+      // only when you point right at them (up and down too)
+      const py = Math.atan2(lockPoint(q) - o[1], d);
+      if (Math.hypot(off * Math.cos(pitch), py - pitch) > LOCK.civCone + 0.45 / d) return;
+    }
+    if (!lineClear(world.map, o[0], o[2], q.x, q.z)) return;
+    out.push({ ent: q, cls, off: -off, d, yaw, covered: !q.T && !q.kind && behindCar(world, o, q, d) });   // (camera yaw grows to the left: flip so + is to the right)
+  };
+  for (const q of world.peds) {
+    if (q.state === 'dead') continue;
+    const c = lockClass(world, q);
+    if (c >= 0) look(q, c, 0.4);
+  }
+  for (const v of world.vehicles) {
+    if (v.dead || v === world.player.inVehicle || !(v.crew || v.type === 'police' || v.tellT)) continue;
+    const c = lockClass(world, v);
+    if (c >= 0) look(v, c, v.T.len / 2);
+  }
+  for (const g of world.props) {
+    if (Math.abs(g.x - o[0]) > range || Math.abs(g.z - o[2]) > range) continue;
+    const c = lockClass(world, g);
+    if (c >= 0) look(g, c, 0.3);
+  }
+  return out;
+}
+
+// is a parked (or any) car between you and them, at the height the lock would shoot
+function behindCar(world, o, q, d) {
+  const y = lockPoint(q), dir = [(q.x - o[0]) / d, 0, (q.z - o[2]) / d];
+  const len = Math.hypot(d, y - o[1]);
+  dir[0] *= d / len; dir[2] *= d / len; dir[1] = (y - o[1]) / len;
+  const mx = Math.min(o[0], q.x), Mx = Math.max(o[0], q.x), mz = Math.min(o[2], q.z), Mz = Math.max(o[2], q.z);
+  for (const v of world.vehicles) {
+    if (v === world.player.inVehicle || v.x < mx - 3 || v.x > Mx + 3 || v.z < mz - 3 || v.z > Mz + 3) continue;
+    const t = rayBox(o, dir, v.x, v.z, v.yaw, v.T.wid / 2, v.T.len / 2, v.y || 0, (v.y || 0) + vehicleHeight(v));
+    if (t >= 0 && t < len - 0.4) return true;
+  }
+  return false;
+}
+const lockScore = (c) => LOCK.cls[c.cls] + Math.abs(c.off) * LOCK.off + c.d * LOCK.dist + (c.covered ? LOCK.covered : 0);
+
+// In between two full searches (combat.js stepAim runs stepLock every other step in the game): the lock you have
+// follows its target, so the aim is right every step. Returns the lock, or null.
+export function followLock(world) {
+  const p = world.player, L = p.lock, v = p.inVehicle;
+  if (!L || p.dead || !GUNS[p.weapon] || (v && v.T.tank)) return (p.lock = null);
+  const q = L.ent;
+  if (q.dead || q.state === 'dead' || (q.kind && q.boomT !== null && q.boomT !== undefined)) return (p.lock = null);
+  const ox = p.x, oy = v ? (v.y || 0) + 1.35 : (p.y || 0) + EYE_Y, oz = p.z;
+  const dx = q.x - ox, dz = q.z - oz, d = Math.hypot(dx, dz) || 0.01, y = lockPoint(q, L.tight);
+  L.d = d; L.yaw = Math.atan2(dx, dz); L.y = y; L.pitch = Math.atan2(y - oy, d);
+  return L;
+}
+
+// once a step (combat.js stepAim): keeps world.player.lock = { ent, cls, since, tight, yaw, pitch } or null.
+// input.lockNext: Q pressed (next target, left to right); input.lockPick: an id tapped on the screen.
+export function stepLock(world, input, dt) {
+  const p = world.player, g = GUNS[p.weapon], v = p.inVehicle;
+  if (p.dead || !g || (v && v.T.tank)) { p.lock = null; p.lockFlick = 0; return null; }
+  // how much the camera has been turned just now (the mouse, a finger, the right stick)
+  const cam = world.camYaw;
+  const dy = p.lockCam === undefined ? 0 : wrapAngle(cam - p.lockCam);
+  p.lockCam = cam;
+  p.lockFlick = (p.lockFlick || 0) * Math.exp(-6 * dt) + Math.abs(dy);
+  const o = [p.x, v ? (v.y || 0) + 1.35 : (p.y || 0) + EYE_Y, p.z];
+  const cands = lockCandidates(world, o, cam, p.aimPitch || 0, !!v);
+  const cur = p.lock && cands.find((c) => c.ent === p.lock.ent);
+  let pick = null;
+  if (input.lockPick) pick = cands.find((c) => c.ent.id === input.lockPick) || null;
+  if (!pick && input.lockNext && cands.length) {
+    // the next one to the right, round to the far left again
+    const sorted = cands.slice().sort((a, b) => a.off - b.off);
+    const i = cur ? sorted.indexOf(cur) : -1;
+    pick = sorted[(i + 1) % sorted.length];
+    if (pick === cur && sorted.length === 1) pick = cur;
+  }
+  if (pick) p.lockHoldT = world.t + LOCK.hold;
+  else if (cur && world.t < (p.lockHoldT || 0)) pick = cur;
+  else {
+    let best = Infinity;
+    const stick = p.lockFlick > LOCK.flick ? LOCK.stickFlick : LOCK.stick;
+    for (const c of cands) {
+      const s = lockScore(c) - (c === cur ? stick : 0);
+      if (s < best) { best = s; pick = c; }
+    }
+  }
+  if (!pick) { p.lock = null; return null; }
+  const q = pick.ent, same = p.lock && p.lock.ent === q;
+  const since = same ? p.lock.since : world.t;
+  const tight = !v && !p.moving && !q.T && !q.kind && (p.weapon === 'pistol' || p.weapon === 'rifle') && world.t - since >= LOCK.tight;
+  const y = lockPoint(q, tight), d = pick.d;
+  p.lock = { ent: q, id: q.id, cls: pick.cls, since, tight, d, yaw: pick.yaw, pitch: Math.atan2(y - o[1], d), y, covered: !!pick.covered };
+  return p.lock;
+}

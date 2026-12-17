@@ -340,12 +340,12 @@ export function createIsrael(scene, map, sharp) {
         if (it.kind === 0) put(R.x + it.x, Y + it.y + 0.17, R.z + it.z, it.rot || 0, 0.28, 0.34, 0.4, SNACK[it.c], it.down ? (it.rot || 0) * 0.5 : 0);
         else put(R.x + it.x, Y + it.y + 0.15, R.z + it.z, 0, 0.12, 0.3, 0.12, BOTTLE[it.c], it.down && it.y < 0.1 ? Math.PI / 2 : (it.rot || 0));
       }
-      const duck = K.duckT > 0 ? 0.85 : 0, gx = R.x + Math.sin(now * 0.6) * 0.4, gz = R.z - 2.65, gy = Y - duck;
+      const duck = K.duckT > 0 && !K.handsUp ? 0.85 : 0, gx = R.x + Math.sin(now * 0.6) * 0.4, gz = R.z - 2.65, gy = Y - duck;
       put(gx, gy + 0.45, gz, 0, 0.45, 0.9, 0.28, 0x2d3a55);                        // legs
       put(gx, gy + 1.25, gz, 0, 0.55, 0.7, 0.3, 0x58b368);                         // shirt
       put(gx, gy + 1.8, gz, 0, 0.36, 0.38, 0.36, 0xd9a577);                       // head
       put(gx, gy + 2.02, gz, 0, 0.38, 0.1, 0.38, 0x111111);                       // hair
-      for (const sx of [-1, 1]) put(gx + sx * 0.36, gy + (duck ? 1.75 : 1.2), gz + 0.05, 0, 0.14, 0.62, 0.16, duck ? 0xd9a577 : 0x58b368);   // arms (over the head when he ducks)
+      for (const sx of [-1, 1]) put(gx + sx * (K.handsUp ? 0.3 : 0.36), gy + (K.handsUp ? 2.05 : duck ? 1.75 : 1.2), gz + 0.05, 0, 0.14, 0.62, 0.16, duck || K.handsUp ? 0xd9a577 : 0x58b368);   // hands up in a hold-up (sim/heist.js)   // arms (over the head when he ducks)
     }
 
     // ---- surfers and kite-surfers off the beach ----

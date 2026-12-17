@@ -25,19 +25,27 @@ export function createRadio(ctx, master, noise) {
     g.gain.linearRampToValueAtTime(peak, t + a);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
   }
+  // (one shared filter per setting instead of a new one for every note: the same sound, much less work)
+  const filters = new Map();
+  function filt(type, freq, q = 1) {
+    freq = Math.round(freq / 25) * 25;
+    const k = type + freq + '|' + q;
+    let f = filters.get(k);
+    if (!f) { f = ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q; f.connect(out); filters.set(k, f); }
+    return f;
+  }
   function note(t, f, dur, vol, type = 'triangle', cut = 3000, detune = 0) {
-    const o = ctx.createOscillator(), g = ctx.createGain(), f2 = ctx.createBiquadFilter();
+    const o = ctx.createOscillator(), g = ctx.createGain();
     o.type = type; o.frequency.value = f; o.detune.value = detune;
-    f2.type = 'lowpass'; f2.frequency.value = cut;
     env(g, t, 0.005, vol, dur);
-    o.connect(f2).connect(g).connect(out);
+    o.connect(g).connect(filt('lowpass', cut));
     o.start(t); o.stop(t + dur + 0.05);
   }
   function hit(t, vol, dur, type, freq, q = 1) {
-    const src = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
-    src.buffer = noise; f.type = type; f.frequency.value = freq; f.Q.value = q;
+    const src = ctx.createBufferSource(), g = ctx.createGain();
+    src.buffer = noise;
     env(g, t, 0.002, vol, dur);
-    src.connect(f).connect(g).connect(out);
+    src.connect(g).connect(filt(type, freq, q));
     src.start(t, Math.random() * 0.5); src.stop(t + dur + 0.05);
   }
   function kick(t, vol = 0.9) {

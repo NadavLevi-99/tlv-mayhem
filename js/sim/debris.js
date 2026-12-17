@@ -115,7 +115,7 @@ export function hydrantsNear(world, x, z, r) { const out = []; furnNear(world, x
 
 // ---------- quaternion helpers (q = [x, y, z, w]) ----------
 function qrot(q, v, out) {
-  const [x, y, z, w] = q, [vx, vy, vz] = v;
+  const x = q[0], y = q[1], z = q[2], w = q[3], vx = v[0], vy = v[1], vz = v[2];   // (no destructuring: this runs a lot)
   const ix = w * vx + y * vz - z * vy, iy = w * vy + z * vx - x * vz, iz = w * vz + x * vy - y * vx, iw = -x * vx - y * vy - z * vz;
   out[0] = ix * w + iw * -x + iy * -z - iz * -y;
   out[1] = iy * w + iw * -y + iz * -x - ix * -z;
@@ -518,6 +518,7 @@ export function meleeFurniture(world, x, z, yaw, range, power, byPlayer) {
 export function stepDebris(world, dt) {
   const p = world.player, list = world.debris || (world.debris = []);
   const px = p.x, pz = p.z;
+  world.debrisTick = (world.debrisTick || 0) + 1;
   // cars smash into the furniture (unless the driving code already called hitProps this step)
   if (world.propHitT !== world.t) {
     for (const v of world.vehicles) {
@@ -528,7 +529,9 @@ export function stepDebris(world, dt) {
       const mine = v === p.inVehicle;
       // a few circles along the body
       const half = v.T.len / 2 - v.T.wid / 2, r = v.T.wid / 2 + 0.1;
-      for (const k of half > 0.3 ? [half, 0, -half] : [0]) {
+      const nk = half > 0.3 ? 3 : 1;   // (front, middle, back: counted, not a new array per car per step)
+      for (let q = 0; q < nk; q++) {
+        const k = nk === 3 ? half * (1 - q) : 0;
         const cx = v.x + Math.sin(v.yaw) * k, cz = v.z + Math.cos(v.yaw) * k;
         const res = hitProps(world, cx, cz, r, vx, vz, v.T.mass, mine);
         if (res.mass > 0) {

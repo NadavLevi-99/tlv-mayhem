@@ -4,6 +4,15 @@ import { nearestRoad, segsNear, shopNear } from './sim/map.js';
 import { createIsraelHud } from './israelhud.js';
 import { t } from './lang.js';
 import { createDash } from './dash.js';
+import { drawChaseMap } from './ui/chaseui.js';
+
+// the one line under the stars (sim/heat.js world.hunt): seen, or hide and how long until they give up
+function chaseLine(hunt, searching) {
+  if (!hunt) return '';
+  if (!searching) return '👁 ' + t('THEY CAN SEE YOU', 'רואים אותך');
+  const s = Math.max(1, Math.ceil(hunt.left || 0));
+  return t('HIDE! ', 'תתחבא! ') + s + '…';
+}
 
 export function createHud(doc = document) {
   const $ = (id) => doc.getElementById(id);
@@ -17,7 +26,7 @@ export function createHud(doc = document) {
   let markT = 0, flashT = 0;
   const last = {};
   const set = (k, text, html = false) => { if (last[k] !== text) { last[k] = text; if (html) el[k].innerHTML = text; else el[k].textContent = text; } };
-  let best = 0, toastUntil = 0, mapT = 0, streetT = 0;
+  let best = 0, toastUntil = 0, mapT = 0, streetT = 0, mapDrawn = 0;
   try { best = Number(localStorage.getItem('tlv-mayhem-best')) || 0; } catch { /* private mode */ }
   const saveBest = (score) => {
     if (score <= best) return;
@@ -55,6 +64,8 @@ export function createHud(doc = document) {
     if (last.useB !== use) { last.useB = use; $('b-use').textContent = use; $('b-jump').textContent = jump; }
   }
 
+  // (written only when it changes: setting .hidden, even to what it already is, makes the browser restyle the page)
+  const show = (e, on) => { if (e.hidden === on) e.hidden = !on; };
   function update(world, camYaw, touch) {
     const p = world.player;
     phoneButtons(p, touch);
@@ -64,8 +75,10 @@ export function createHud(doc = document) {
     set('weapon', p.inVehicle && p.inVehicle.T.tank ? t('TANK CANNON', 'תותח טנק') : `${t(NAMES[p.weapon], NAMES_HE[p.weapon])}${p.weapons[p.weapon] > 0 && p.weapon !== 'bat' && p.weapon !== 'fist' ? ' ' + p.weapons[p.weapon] : ''}  💣${p.weapons.grenades}`);
     const v = p.inVehicle;
     // the dial (dash.js) shows speed, gear, revs, nitro and damage; the text line only shouts when it burns
-    el.carhp.hidden = !(v && v.burning);
-    if (v && v.burning) set('carhp', `<b style="color:#ff5a3c">${t('ON FIRE! GET OUT!', 'בוער! צא מהרכב!')}</b>`, true);
+    show(el.carhp, !!(v && v.burning));
+    // a burning car: a big pulsing GET OUT with the seconds left before it blows (sim/vehicle.js burnTime)
+    if (v && v.burning) set('carhp', `<b style="color:#ff5a3c">${t('ON FIRE! GET OUT!', 'בוער! צא מהרכב!')} ${touch ? '' : '(F) '}${Math.max(0, Math.ceil(11 - (v.burnT || 0)))}</b>`, true);
+    el.carhp.classList.toggle('fire', !!(v && v.burning));
     if (last.driving !== !!v) { last.driving = !!v; doc.body.classList.toggle('driving', !!v); }
     const boost = !!(v && v.boosting);
     if (last.boost !== boost) { last.boost = boost; doc.body.classList.toggle('boost', boost); }
@@ -76,9 +89,9 @@ export function createHud(doc = document) {
     const hunt = world.hunt, searching = level > 0 && hunt && hunt.searching;
     const dim = searching && Math.floor(performance.now() / 280) % 2 === 0;
     cls('wanted', level > 0);
-    set('stars', `<span style="opacity:${dim ? 0.25 : 1}">${'★'.repeat(level)}</span><span class="off">${'★'.repeat(5 - level)}</span>${searching ? '<small style="display:block;font-size:.45em;letter-spacing:1px">' + t('SEARCHING… STAY HIDDEN', 'מחפשים אותך… תתחבא') + '</small>' : ''}`, true);
+    set('stars', `<span style="opacity:${dim ? 0.25 : 1}">${'★'.repeat(level)}</span><span class="off">${'★'.repeat(5 - level)}</span>${level > 0 ? '<small style="display:block;font-size:.45em;letter-spacing:1px">' + chaseLine(hunt, searching) + '</small>' : ''}`, true);
     const m = world.mission;
-    el.mission.hidden = !m || p.dead;
+    show(el.mission, !(!m || p.dead));
     if (m && m.job) { el.mission.innerHTML = isr.jobBox(world); el.mission.classList.toggle('hurry', m.t < 10); }
     else if (m) {
       const what = m.kind === 'race' ? `🏁 ${t(m.text, m.textHe)}${m.nameHe ? ' · <bdi>' + m.nameHe + '</bdi>' : ''} · ${Math.round(Math.hypot(m.x - p.x, m.z - p.z))} m` : `🎯 ${t(m.text, m.textHe)} ${m.done}/${m.need}`;
@@ -113,7 +126,8 @@ export function createHud(doc = document) {
       if (e.type === 'redlight' && e.cop) toast(t('RED LIGHT! The police saw that', 'אור אדום! המשטרה ראתה'), 2);
       if (e.type === 'reroute') toast(t('Recalculating route…', 'מחשב מסלול מחדש…'), 1.2);
       if (e.type === 'arrived') toast(t('You have arrived', 'הגעת ליעד'), 1.8);
-      if (e.type === 'escaped') toast(t('YOU LOST THEM!', 'ברחת להם!'), 2.2);
+      if (e.type === 'escaped') toast(t('YOU LOST THEM!', 'ברחת להם!') + (e.bonus ? `  +${e.bonus}` : ''), 2.6);
+      if (e.type === 'hotCashLost') toast(t(`The police took the hot cash ₪${e.n}`, `המשטרה החרימה את הכסף החם ₪${e.n}`), 2.6);
       if (e.type === 'pickup') toast('+ ' + t(PICK[e.kind] || e.kind, PICK_HE[e.kind]));
       if (e.type === 'wasted' || e.type === 'busted') {
         saveBest(e.chaos);
@@ -133,7 +147,7 @@ export function createHud(doc = document) {
       streetT = tNow;
       const n = nearestRoad(world.map, p.x, p.z);
       // a bare number is a road code, not a name people use; Hebrew is isolated so it doesn't scramble the English
-      const named = n && n.d < 30 && n.road.name && !/^\d+$/.test(n.road.name);
+      const named = n && n.d < 90 && n.road.name && !/^\d+$/.test(n.road.name);
       const street = named ? t(n.road.name, n.road.nameHe) : '';
       // at a shop's door: its real name; in a famous place: the place's name (sim/places.js map.places)
       const shop = !p.inVehicle && shopNear(world.map, p.x, p.z, 2.6);
@@ -144,11 +158,14 @@ export function createHud(doc = document) {
       const where = place ? t(place.name, place.nameHe) : '';
       // shown for a few seconds when it changes, not all the time
       const line = [shopName, street, where !== street ? where : ''].filter(Boolean).join('  —  ');
-      if (line !== streetWas) { streetWas = line; streetUntil = tNow + 4000; if (line) set('street', line); }
-      el.street.style.opacity = line && tNow < streetUntil ? 1 : 0;
+      // the street you are on stays on screen all the time (the owner asked for this); with no named street nearby
+      // the last one stays up
+      if (line && line !== streetWas) { streetWas = line; set('street', line); }
+      el.street.style.opacity = streetWas ? 1 : 0;
+      void streetUntil;
     }
     isr.update(world, touch);
-    if (tNow - mapT > 120) { mapT = tNow; drawMap(world, camYaw); }
+    if (tNow - mapT > 120) { mapT = tNow; drawMap(world, camYaw); mapDrawn++; }
   }
 
   function drawMap(world, camYaw) {
@@ -212,6 +229,7 @@ export function createHud(doc = document) {
       ctx.beginPath(); ctx.arc(c + mx, c + my, 5, 0, 7); ctx.fill(); ctx.stroke();
     }
     isr.mapOver(ctx, X, Y, world, R);   // garages, food, job target
+    drawChaseMap(ctx, X, Y, world, c);   // escape spots and spike strips during a chase (ui/chaseui.js)
     // your safe house (sim/progress.js): a green house, held at the edge when it is far
     if (world.safeHouse) {
       let hx = X(world.safeHouse.x, world.safeHouse.z) - c, hy = Y(world.safeHouse.x, world.safeHouse.z) - c;
@@ -228,5 +246,6 @@ export function createHud(doc = document) {
     ctx.restore();
   }
 
-  return { update, toast, set onMapTap(f) { onMapTap = f; } };
+  // mapDrawn: counts minimap redraws, so things drawn on top of it (ui/heistui.js) are drawn once per redraw, not every frame
+  return { update, toast, set onMapTap(f) { onMapTap = f; }, get mapDrawn() { return mapDrawn; } };
 }

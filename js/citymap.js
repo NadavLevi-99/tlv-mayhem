@@ -169,6 +169,31 @@ export function createCityMap(doc, map, opts = {}) {
       g.fillStyle = '#b44dff'; g.strokeStyle = '#fff'; g.lineWidth = 2;
       g.beginPath(); g.moveTo(x, y); g.lineTo(x - 9, y - 18); g.arc(x, y - 20, 9, Math.PI * 0.85, Math.PI * 2.15); g.closePath(); g.fill(); g.stroke();
     }
+    // action missions: their letters (sim/actions.js world.actionMarks); locked ones greyed, with a name when zoomed in
+    for (const q of world.actionMarks || []) {
+      const x = sx(q.x), y = sy(q.z);
+      if (x < -20 || y < -20 || x > W + 20 || y > H + 20) continue;
+      g.globalAlpha = q.open ? 1 : 0.4;
+      g.fillStyle = q.color; g.strokeStyle = '#000'; g.lineWidth = 2;
+      g.beginPath(); g.arc(x, y, 11, 0, 7); g.fill(); g.stroke();
+      g.fillStyle = '#000'; g.font = 'bold 13px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(q.letter, x, y + 1);
+      if (view.s > 0.9) { g.fillStyle = '#fff'; g.font = 'bold 11px sans-serif'; g.strokeStyle = 'rgba(0,0,0,.8)'; g.lineWidth = 3; const tx = t(q.en, q.he) + (q.open ? '' : ' 🔒'); g.strokeText(tx, x, y + 20); g.fillText(tx, x, y + 20); }
+      g.globalAlpha = 1;
+    }
+    // ...and their list in a corner
+    if (world.actionMarks) {
+      const L = world.actionMarks, x0 = 12, y0 = 52;
+      g.fillStyle = 'rgba(8,12,18,.75)'; g.fillRect(x0 - 6, y0 - 14, 190, L.length * 19 + 12);
+      g.textAlign = 'left'; g.textBaseline = 'middle';
+      L.forEach((q, i) => {
+        const y = y0 + i * 19;
+        g.globalAlpha = q.open ? 1 : 0.45;
+        g.fillStyle = q.color; g.beginPath(); g.arc(x0 + 7, y, 7, 0, 7); g.fill();
+        g.fillStyle = '#000'; g.font = 'bold 10px sans-serif'; g.textAlign = 'center'; g.fillText(q.letter, x0 + 7, y + 1);
+        g.fillStyle = '#fff'; g.font = '12px sans-serif'; g.textAlign = 'left'; g.fillText(t(q.en, q.he) + (q.open ? '' : ` 🔒 ${q.tier + 1}`), x0 + 20, y + 1);
+      });
+      g.globalAlpha = 1; g.textAlign = 'center';
+    }
     // you
     const p = world.player, yaw = p.inVehicle ? p.inVehicle.yaw : p.yaw;
     g.save(); g.translate(sx(p.x), sy(p.z)); g.rotate(-yaw + Math.PI);

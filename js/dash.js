@@ -25,12 +25,13 @@ export function createDash(doc, parent) {
   }
   function joys(world, v, now) {
     for (const e of world.events) {
-      if (e.type === 'nearmiss') say(t('CLOSE SHAVE! +', 'על חוט השערה! +') + e.pts, '#ffe14a');
-      else if (e.type === 'driftdone') say(t('DRIFT ', 'דריפט ') + e.secs.toFixed(1) + t('s +', ' שנ׳ +') + e.pts, '#7fe0ff', 1600);
+      if (e.type === 'nearmiss') say(t('CLOSE SHAVE! +', 'על חוט השערה! +') + e.pts + (e.chain > 1 ? '  x' + e.chain : ''), e.chain > 2 ? '#ff9f2e' : '#ffe14a');
+      else if (e.type === 'driftdone') say(t('DRIFT ', 'דריפט ') + e.secs.toFixed(1) + t('s +', ' שנ׳ +') + e.pts + (e.turbo ? '  ' + t('TURBO', 'טורבו') + '!'.repeat(e.turbo) : ''), e.turbo === 3 ? '#d38cff' : e.turbo === 2 ? '#ff9f2e' : '#7fe0ff', 1600);
       else if (e.type === 'airtime') say(t('AIR ', 'באוויר ') + e.secs.toFixed(1) + t('s +', ' שנ׳ +') + e.pts, '#9dff7a', 1600);
       else if (e.type === 'slipstream') say(t('SLIPSTREAM ››', 'רוח גבית ››'), '#c9d6ff', 1000);
     }
-    if (v && v.driftRun > 0.6 && v.drifting) { pop.textContent = t('DRIFT ', 'דריפט ') + v.driftRun.toFixed(1); pop.style.color = '#7fe0ff'; pop.style.opacity = '1'; popUntil = now + 500; }
+    // while you hold the drift the counter changes colour as the turbo it will pay grows (1.5 s, 3 s, 5 s)
+    if (v && v.driftRun > 0.6 && v.drifting) { const txt = t('DRIFT ', 'דריפט ') + v.driftRun.toFixed(1); if (pop.textContent !== txt) pop.textContent = txt; pop.style.color = v.driftRun >= 5 ? '#d38cff' : v.driftRun >= 3 ? '#ff9f2e' : v.driftRun >= 1.5 ? '#7fe0ff' : '#cfe8f0'; pop.style.opacity = '1'; popUntil = now + 500; }
     if (now > popUntil && pop.style.opacity !== '0') pop.style.opacity = '0';
   }
   const A0 = Math.PI * 0.75, A1 = Math.PI * 2.25;   // the dial runs from bottom-left round to bottom-right
@@ -47,7 +48,7 @@ export function createDash(doc, parent) {
     const gear = v.gear < 0 ? 'R' : Math.abs(v.speed) < 0.3 && !(v.rpm > 0.3) ? 'N' : E.gears ? String(v.gear) : 'D';
     const hp = Math.max(0, v.hp / v.T.hp), d = v.dmg || {};
     const gps = world.gps && world.gps.path ? world.gps.len : null;
-    const key = [kmh, Math.round(rpm * 60), gear, Math.round((v.nitro ?? 3) * 10), Math.round(hp * 40), d.ver || 0, gps ? Math.round(gps / 10) : -1, v.boosting, v.burning].join();
+    const key = [v.turboT > 0, kmh, Math.round(rpm * 60), gear, Math.round((v.nitro ?? 3) * 10), Math.round(hp * 40), d.ver || 0, gps ? Math.round(gps / 10) : -1, v.boosting, v.burning].join();
     if (key === lastKey) return;
     lastKey = key;
     const c = S / 2, R = S / 2 - 8;
@@ -84,9 +85,9 @@ export function createDash(doc, parent) {
     g.fillText(gear, c + 44, c - 10);
     // nitro: a blue bar under the digits
     if (!v.T.tank) {
-      const n = Math.max(0, Math.min(1, (v.nitro ?? 3) / 3));
+      const n = Math.max(0, Math.min(1, (v.nitro ?? 3) / (3 * ((v.tune && v.tune.nitro) || 1))));
       g.fillStyle = 'rgba(255,255,255,.15)'; g.fillRect(c - 34, c + 70, 68, 7);
-      g.fillStyle = v.boosting ? '#9ae6ff' : '#3fa9ff'; g.fillRect(c - 34, c + 70, 68 * n, 7);
+      g.fillStyle = v.turboT > 0 ? '#ff9f2e' : v.boosting ? '#9ae6ff' : '#3fa9ff'; g.fillRect(c - 34, c + 70, 68 * n, 7);
       g.font = 'bold 10px ui-monospace, Menlo, monospace'; g.fillStyle = '#3fa9ff'; g.fillText('NOS', c - 47, c + 74);
     }
     // the car seen from above: green to red by health, with the dented ends darker

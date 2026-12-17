@@ -11,6 +11,8 @@ import { FOOD, DELIVERS, spotsNear, toXZ, GYM_SPOT, BEACH_START, DRUMMERS, ROOM 
 import { startJob, stepJob, say, JOB_INFO } from './jobs.js';
 import { angleTo } from './geom.js';
 import { stepLife } from './life.js';
+import { heistAction, doHeist } from './heist.js';
+import { missionAction, doMissionAction } from './actions.js';
 
 // a pedal bicycle, for deliveries (registered here so the driving code stays as it is)
 if (!VEHICLE_TYPES.bicycle) VEHICLE_TYPES.bicycle = { len: 1.8, wid: 0.6, maxSpeed: 11, accel: 6, hp: 30, mass: 90, turn: 3.4, grip: 18, steer: 9, yawResp: 14, brake: 16 };
@@ -32,6 +34,10 @@ function setup(world) {
 export function nearbyAction(world) {
   const p = world.player, map = world.map, v = p.inVehicle, m = world.mission;
   if (p.dead || p.gymT > 0) return null;
+  const hz = heistAction(world);   // a hold-up (sim/heist.js) comes first when you have a gun out
+  if (hz) return hz;
+  const ma = missionAction(world);   // an action mission's letter marker, or Retry (sim/actions.js)
+  if (ma) return ma;
   if (world.isr && world.isr.inside) return kioskAction(world);
   if (v) {
     if (v.dead || v.burning) return null;
@@ -65,6 +71,8 @@ export const garageCost = (v) => 60 + Math.round(Math.max(0, (v.T.hp - v.hp) / v
 export function doAction(world, act) {
   const p = world.player;
   if (!act) return;
+  if (act.heist) return doHeist(world, act);
+  if (act.mission) return doMissionAction(world, act);
   if (act.type === 'food') {
     const f = act.item;
     if (p.hp >= maxHp(p)) { emit(world, 'full', p.x, p.z); return; }
@@ -374,6 +382,7 @@ function enterKiosk(world, spot) {
   isr.items = isr.inside.items; isr.itemsFor = spot;
   const e = inRoom(world, 0, ROOM.d / 2 - 1.2);
   p.x = e.x; p.z = e.z; p.yaw = Math.PI; world.camYaw = Math.PI;
+  world.lookYaw = Math.PI;   // main.js turns the camera to the counter (input owns the camera direction)
   p.y = ROOM.depth;
   emit(world, 'kioskIn', p.x, p.z, { yaw: Math.PI });
   guySay(world, HELLO[Math.floor(world.rng() * HELLO.length)]);
